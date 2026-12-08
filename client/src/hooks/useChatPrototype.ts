@@ -611,7 +611,7 @@ export default function useChatPrototype(
       receiveFriendCancelled,
       setUserPresence,
       sendFriendRequest: live ? server.sendFriendRequest : sendFriendRequest,
-      removeFriend,
+      removeFriend: live ? server.removeFriend : removeFriend,
       blockFriend,
       createGroup,
       inviteToGroup,

@@ -46,6 +46,8 @@ const errorText: Partial<Record<number, string>> = {
   [ErrorCode.RateLimit]: 'Bạn thao tác quá nhanh.',
 }
 
+const dmKey = (username: string) => `dm:${username}`
+
 function request<T = Record<string, unknown>>(type: string, data?: object): Promise<NetchatResult<T>> {
   const api = window.netchat
   if (!api) return Promise.resolve({ ok: false, error: { code: -1, message: 'Không có lõi mạng' } })
@@ -53,7 +55,7 @@ function request<T = Record<string, unknown>>(type: string, data?: object): Prom
 }
 
 export default function useServerChat(deps: Deps) {
-  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, addToast, track } = deps
+  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, setConversations, addToast, track } = deps
   const names = useRef(new Map<string, string>()) // username -> display_name đã biết
 
   const nameOf = (username: string) => names.current.get(username) ?? username
@@ -118,6 +120,25 @@ export default function useServerChat(deps: Deps) {
     await loadFriends()
   }
 
+  function dropFriend(username: string) {
+    setFriends((current) => removeBy(current, (item) => item.username, username))
+    setConversations((current) => {
+      const next = { ...current }
+      delete next[dmKey(username)]
+      return next
+    })
+    deps.hideConversation(dmKey(username))
+  }
+
+  async function removeFriend(friend: Friend) {
+    const res = await request('FRIEND_REMOVE', { username: friend.username })
+    if (!res.ok) return fail(res.error)
+    dropFriend(friend.username)
+    deps.closeInfo()
+    track('friend_remove', { username: friend.username })
+    addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
+  }
+
   // ---- event từ server ----------------------------------------------------
 
   function setOnline(username: string, online: boolean) {
@@ -141,6 +162,10 @@ export default function useServerChat(deps: Deps) {
       case 'EVT_FRIEND_REJECTED':
         setPendingOut((current) => removeBy(current, (item) => item.username, username))
         addToast(`${nameOf(username)} đã từ chối lời mời kết bạn.`)
+        break
+      case 'EVT_FRIEND_REMOVED':
+        dropFriend(username)
+        addToast(`${nameOf(username)} đã hủy kết bạn.`)
         break
       case 'EVT_USER_ONLINE':
         setOnline(username, true)
@@ -184,5 +209,6 @@ export default function useServerChat(deps: Deps) {
     sendFriendRequest,
     acceptFriend: (user: Friend) => void respond(user, true),
     rejectFriend: (user: Friend) => void respond(user, false),
+    removeFriend: (friend: Friend) => void removeFriend(friend),
   }
 }

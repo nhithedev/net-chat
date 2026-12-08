@@ -769,6 +769,15 @@ class FriendChatTest(unittest.TestCase):
         self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 7)
         self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
 
+    def test_friend_list_and_remove(self):
+        self.befriend()
+        friends = self.call(self.ca, "FRIEND_LIST")["data"]["friends"]
+        self.assertEqual(friends, [{"username": self.b, "display_name": self.b, "online": True}])
+        self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_FRIEND_REMOVED")["username"], self.a)
+        self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 7)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
+
     def test_message_limits(self):
         self.befriend()
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
