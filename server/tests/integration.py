@@ -698,6 +698,65 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(r["error"]["code"], 1)
 
 
+class FriendChatTest(unittest.TestCase):
+    """ONLINE_LIST, bạn bè và chat 1-1 giữa hai kết nối thật."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = Server(SERVER)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def setUp(self):
+        FriendChatTest.seq = getattr(FriendChatTest, "seq", 0) + 1
+        self.a = ("fa%d_%s" % (self.seq, RUN_ID))[:20]
+        self.b = ("fb%d_%s" % (self.seq, RUN_ID))[:20]
+        self.ca, self.cb = self.login(self.a), self.login(self.b)
+
+    def login(self, user, register=True):
+        c = Client(self.server.port)
+        self.addCleanup(c.close)
+        c.events = []
+        if register:
+            self.call(c, "REGISTER", username=user, password="123456", display_name=user)
+        self.assertTrue(self.call(c, "LOGIN", username=user, password="123456")["ok"])
+        return c
+
+    def call(self, c, type_, **data):
+        c.send_msg({"type": type_, "id": "f-1", "data": data})
+        while True:
+            m = c.recv_msg()
+            if m.get("id") == "f-1":
+                return m
+            c.events.append(m)
+
+    def code(self, c, type_, **data):
+        res = self.call(c, type_, **data)
+        return 0 if res["ok"] else res["error"]["code"]
+
+    def event(self, c, type_):
+        while True:
+            for i, m in enumerate(c.events):
+                if m["type"] == type_:
+                    return c.events.pop(i)["data"]
+            c.events.append(c.recv_msg())
+
+    def befriend(self):
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_FRIEND_REQUEST")["from"], self.a)
+        self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 0)
+        self.assertEqual(self.event(self.ca, "EVT_FRIEND_ACCEPTED")["username"], self.b)
+
+    def test_message_limits(self):
+        self.befriend()
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4000), 0)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4001), 8)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="ộ" * 2000), 8)
+
+
 class TimeoutTest(unittest.TestCase):
     """Dùng bản server timeout ngắn: 2 giây chưa đăng nhập, 4 giây im lặng."""
 
