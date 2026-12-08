@@ -69,8 +69,8 @@ export default function App() {
       return <AuthPage registeredAccount={registeredAccount} onRegistered={setRegisteredAccount} onAuthenticated={setCurrentUser} />
     }
 
-    if (screen === 'account') {
-      return (
+    const account =
+      screen === 'account' ? (
         <UserLayout
           user={currentUser}
           blockedUsers={blockedUsers}
@@ -87,18 +87,22 @@ export default function App() {
             logout()
           }}
         />
-      )
-    }
+      ) : null
 
     return (
-      <ChatPage
-        user={currentUser}
-        onSessionExpired={logout}
-        onOpenAccount={() => setScreen('account')}
-        onKicked={(reason) => fail('kicked', reason)}
-        onDisconnected={(reason) => fail('disconnected', reason)}
-        onBlockUser={(user) => setBlockedUsers((current) => addUnique(current, user, (item) => item.username))}
-      />
+      <>
+        <div style={{ display: account ? 'none' : 'contents' }}>
+          <ChatPage
+            user={currentUser}
+            onSessionExpired={logout}
+            onOpenAccount={() => setScreen('account')}
+            onKicked={(reason) => fail('kicked', reason)}
+            onDisconnected={(reason) => fail('disconnected', reason)}
+            onBlockUser={(user) => setBlockedUsers((current) => addUnique(current, user, (item) => item.username))}
+          />
+        </div>
+        {account}
+      </>
     )
   }
 
