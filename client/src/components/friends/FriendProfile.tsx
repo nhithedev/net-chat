@@ -15,7 +15,7 @@ type FriendProfileProps = {
   onRemove: (friend: Friend) => void
   onBlock: (friend: Friend) => void
   onSendRequest: (friend: Friend) => void
-  onCancelRequest: (friend: Friend) => void
+  onCancelRequest?: (friend: Friend) => void
   onAcceptRequest: (friend: Friend) => void
 }
 
@@ -53,7 +53,7 @@ export default function FriendProfile({
           <Button onClick={onMessage}>Nhắn tin</Button>
           {relation === 'friend' && <Button variant="outline" onClick={() => setConfirming(true)}>Hủy kết bạn</Button>}
           {relation === 'none' && <Button variant="soft" onClick={() => onSendRequest(friend)}>Gửi kết bạn</Button>}
-          {relation === 'pending_out' && <Button variant="outline" onClick={() => onCancelRequest(friend)}>Hủy lời mời</Button>}
+          {relation === 'pending_out' && onCancelRequest && <Button variant="outline" onClick={() => onCancelRequest(friend)}>Hủy lời mời</Button>}
           {relation === 'pending_in' && <Button variant="soft" onClick={() => onAcceptRequest(friend)}>Đồng ý kết bạn</Button>}
           <Button variant="danger" onClick={() => onBlock(friend)}>Chặn</Button>
         </div>

@@ -20,7 +20,11 @@ export default function FriendRequestCard({ user, outgoing = false, onAccept, on
       subtitle={`@${user.username}`}
       trailing={
         outgoing ? (
-          <Button variant="outline" size="sm" onClick={onCancel}>Hủy lời mời</Button>
+          onCancel ? (
+            <Button variant="outline" size="sm" onClick={onCancel}>Hủy lời mời</Button>
+          ) : (
+            <span className="subtle">Đang chờ</span>
+          )
         ) : (
           <div className="row" data-gap="1">
             <Button shape="icon" variant="ghost" icon="close" ariaLabel="Từ chối lời mời" onClick={onReject} />

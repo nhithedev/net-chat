@@ -14,7 +14,7 @@ type AddFriendDialogProps = {
   users: Friend[]
   loading?: boolean
   onClose: () => void
-  onSubmit: (username: string) => ActionResult
+  onSubmit: (username: string) => ActionResult | Promise<ActionResult>
 }
 
 const errorText: Record<string, string> = {
@@ -34,8 +34,12 @@ function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDial
   const [error, setError] = useState('')
   const username = picker.query.trim()
 
-  function submit() {
-    const result = onSubmit(username)
+  const [sending, setSending] = useState(false)
+
+  async function submit() {
+    setSending(true)
+    const result = await onSubmit(username)
+    setSending(false)
     if (result.ok) {
       onClose()
       return
@@ -51,7 +55,7 @@ function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDial
       actions={
         <>
           <Button variant="ghost" onClick={onClose}>Hủy</Button>
-          <Button disabled={loading || !username} onClick={submit}>Gửi lời mời</Button>
+          <Button disabled={loading || sending || !username} onClick={() => void submit()}>Gửi lời mời</Button>
         </>
       }
     >
@@ -63,7 +67,7 @@ function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDial
           error={error}
           onChange={(event) => picker.search(event.target.value)}
         />
-        <span className="subtle">{picker.total} người dùng</span>
+        <span className="subtle">{picker.total} người dùng gợi ý (có thể nhập username bất kỳ)</span>
         <ul className="stack" data-gap="1">
           {picker.visible.map((user) => (
             <ListRow

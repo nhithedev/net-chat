@@ -754,6 +754,14 @@ class FriendChatTest(unittest.TestCase):
         self.assertIn(self.a, users)
         self.assertIn(self.b, users)
 
+    def test_friend_request_errors(self):
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.a), 1)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to="khong_ton_tai"), 7)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 6)
+        pending = self.call(self.cb, "FRIEND_LIST")["data"]
+        self.assertEqual(pending["pending_in"], [self.a])
+
     def test_message_limits(self):
         self.befriend()
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)

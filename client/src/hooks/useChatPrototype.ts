@@ -130,7 +130,7 @@ export default function useChatPrototype(
     presenceUsers.find((user) => user.username === username)?.online ??
     fallback
 
-  useServerChat({
+  const server = useServerChat({
     live,
     me: currentUser.username,
     activeKey,
@@ -610,7 +610,7 @@ export default function useChatPrototype(
       cancelFriendRequest,
       receiveFriendCancelled,
       setUserPresence,
-      sendFriendRequest,
+      sendFriendRequest: live ? server.sendFriendRequest : sendFriendRequest,
       removeFriend,
       blockFriend,
       createGroup,

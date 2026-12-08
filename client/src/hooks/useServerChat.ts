@@ -1,13 +1,15 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { addUnique } from '../lib/list'
 import type { NetchatResult } from '../lib/netchat'
 import type {
+  ActionResult,
   ActivityEvent,
   Conversation,
   Friend,
   LogDetail,
   Toast,
 } from '../types/domain'
-import { ErrorCode } from '../types/protocol'
+import { ErrorCode, type ErrorCodeValue } from '../types/protocol'
 
 // Bạn bè, người online và chat 1-1 với server thật (protocol-v2 mục 5.2-5.4).
 // Chỉ hoạt động trong Electron; chạy trên trình duyệt thì useChatPrototype dùng dữ liệu giả.
@@ -51,7 +53,7 @@ function request<T = Record<string, unknown>>(type: string, data?: object): Prom
 }
 
 export default function useServerChat(deps: Deps) {
-  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, addToast } = deps
+  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, addToast, track } = deps
   const names = useRef(new Map<string, string>()) // username -> display_name đã biết
 
   const nameOf = (username: string) => names.current.get(username) ?? username
@@ -90,6 +92,23 @@ export default function useServerChat(deps: Deps) {
     await loadFriends()
   }
 
+  // ---- bạn bè -------------------------------------------------------------
+
+  async function sendFriendRequest(input: string): Promise<ActionResult> {
+    const to = input.trim().toLowerCase()
+    if (to === me) return { ok: false, code: 'self' }
+    const res = await request('FRIEND_REQUEST', { to })
+    if (!res.ok) {
+      // Server trả BadRequest khi username sai định dạng: với người dùng đó là "không tìm thấy".
+      const code = res.error.code === ErrorCode.BadRequest ? ErrorCode.NotFound : (res.error.code as ErrorCodeValue)
+      return { ok: false, code, error: res.error.message }
+    }
+    track('friend_request', { to })
+    addToast(`Đã gửi lời mời kết bạn tới ${nameOf(to)}.`)
+    await loadFriends()
+    return { ok: true }
+  }
+
   // ---- event từ server ----------------------------------------------------
 
   function setOnline(username: string, online: boolean) {
@@ -102,6 +121,10 @@ export default function useServerChat(deps: Deps) {
     if (data.display_name) names.current.set(username, data.display_name)
 
     switch (type) {
+      case 'EVT_FRIEND_REQUEST':
+        setPendingIn((current) => addUnique(current, { username, displayName: nameOf(username), online: true }, (item) => item.username))
+        addToast(`${nameOf(username)} đã gửi lời mời kết bạn.`)
+        break
       case 'EVT_USER_ONLINE':
         setOnline(username, true)
         addToast(`${nameOf(username)} đang online.`)
@@ -141,5 +164,6 @@ export default function useServerChat(deps: Deps) {
   }, [live])
 
   return {
+    sendFriendRequest,
   }
 }
