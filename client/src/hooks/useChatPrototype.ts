@@ -34,6 +34,8 @@ import type {
   User,
   UserMessage,
 } from '../types/domain'
+import { hasServer } from '../lib/netchat'
+import useServerChat from './useServerChat'
 import useToasts from './useToasts'
 
 type Callbacks = {
@@ -97,7 +99,8 @@ export default function useChatPrototype(
   { onKicked, onDisconnected, onBlockUser, onActivity }: Callbacks = {},
 ) {
   const track = (event: ActivityEvent, detail?: LogDetail) => onActivity?.(event, detail)
-  const hasDemoData = currentUser.username === 'demo'
+  const live = hasServer() // trong Electron: bạn bè và chat 1-1 lấy từ server
+  const hasDemoData = !live && currentUser.username === 'demo'
   const demo = <T,>(value: T, empty: T) => (hasDemoData ? value : empty)
 
   const [tab, setTab] = useState<Tab>('messages')
@@ -115,7 +118,7 @@ export default function useChatPrototype(
   const [invites, setInvites] = useState<GroupInvite[]>(() => demo(demoInvites, []))
   const [kickedGroup, setKickedGroup] = useState<Group | null>(null)
   const [presenceUsers, setPresenceUsers] = useState<Friend[]>(() =>
-    userDirectory.filter((user) => user.username !== currentUser.username),
+    live ? [] : userDirectory.filter((user) => user.username !== currentUser.username),
   )
   const [offlineCount, setOfflineCount] = useState(() => demo(demoOfflineCount, 0))
   const [offlineHasMore, setOfflineHasMore] = useState(hasDemoData)
@@ -124,6 +127,28 @@ export default function useChatPrototype(
 
   const isOnline = (username: string, fallback = false) =>
     presenceUsers.find((user) => user.username === username)?.online ?? fallback
+
+  useServerChat({
+    live,
+    me: currentUser.username,
+    activeKey,
+    conversations,
+    setFriends,
+    setPendingIn,
+    setPendingOut,
+    setOnlineUsers: setPresenceUsers,
+    setConversations,
+    showConversation: (key) => {
+      setActiveInvite(null)
+      setActiveKey(key)
+      setInfoTarget(null)
+      setTab('messages')
+    },
+    hideConversation: (key) => setActiveKey((current) => (current === key ? null : current)),
+    closeInfo: () => setInfoTarget(null),
+    addToast,
+    track,
+  })
 
   const inviteConversation = useMemo(
     () => (activeInvite ? buildInviteConversation(activeInvite) : null),
@@ -548,6 +573,7 @@ export default function useChatPrototype(
       onlineUsers: presenceUsers.filter((user) => user.online), // mọi user đang online, không riêng bạn bè
       userDirectory: presenceUsers,
       relationOf,
+      live, // protocol chưa có hủy lời mời và chặn nên giao diện ẩn hai nút đó
       groups: groupViews,
       invites,
       activeInviteId: activeInvite?.groupId ?? null,

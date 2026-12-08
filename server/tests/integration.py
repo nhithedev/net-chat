@@ -749,6 +749,11 @@ class FriendChatTest(unittest.TestCase):
         self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 0)
         self.assertEqual(self.event(self.ca, "EVT_FRIEND_ACCEPTED")["username"], self.b)
 
+    def test_online_list(self):
+        users = [u["username"] for u in self.call(self.ca, "ONLINE_LIST")["data"]["users"]]
+        self.assertIn(self.a, users)
+        self.assertIn(self.b, users)
+
     def test_message_limits(self):
         self.befriend()
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
