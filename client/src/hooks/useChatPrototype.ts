@@ -244,10 +244,12 @@ export default function useChatPrototype(
   // ---- hội thoại ---------------------------------------------------------
 
   function openConversation(item: ConversationSummary) {
+    if (live && server.openDm(item.key)) return
     openConversationKey(item.key)
   }
 
   function openFriend(friend: Friend) {
+    if (live) return server.openFriend(friend)
     openConversationKey(dmKey(friend.username), {
       key: dmKey(friend.username),
       kind: 'dm',
@@ -290,6 +292,7 @@ export default function useChatPrototype(
   }
 
   function closeConversation() {
+    if (live && activeKey) server.closeChat(activeKey)
     setActiveKey(null)
     setActiveInvite(null)
   }
@@ -297,6 +300,11 @@ export default function useChatPrototype(
   function sendMessage(text: string) {
     if (!activeKey || !conversations[activeKey]) return
     const key = activeKey
+    const target = conversations[key]
+    if (live && target.kind === 'dm') {
+      void server.send(key, target.username, text)
+      return
+    }
     const sending = connectionStatus === 'open'
     const message: UserMessage = {
       msgId: localId('local'),

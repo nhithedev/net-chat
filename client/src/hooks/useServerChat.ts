@@ -5,9 +5,11 @@ import type {
   ActionResult,
   ActivityEvent,
   Conversation,
+  DmConversation,
   Friend,
   LogDetail,
   Toast,
+  UserMessage,
 } from '../types/domain'
 import { ErrorCode, type ErrorCodeValue } from '../types/protocol'
 
@@ -54,6 +56,27 @@ function request<T = Record<string, unknown>>(type: string, data?: object): Prom
   return api.request<T>(type, data)
 }
 
+const toMessage = (wire: WireMessage): UserMessage => ({
+  msgId: wire.msg_id,
+  from: wire.from,
+  text: wire.text,
+  ts: wire.ts,
+  delivered: true,
+})
+
+function newConversation(user: { username: string; displayName: string; online: boolean }): DmConversation {
+  return {
+    key: dmKey(user.username),
+    kind: 'dm',
+    title: user.displayName,
+    username: user.username,
+    online: user.online,
+    peerStatus: 'ok',
+    unread: 0,
+    messages: [],
+  }
+}
+
 export default function useServerChat(deps: Deps) {
   const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, setConversations, addToast, track } = deps
   const names = useRef(new Map<string, string>()) // username -> display_name đã biết
@@ -62,6 +85,14 @@ export default function useServerChat(deps: Deps) {
 
   function fail(error: { code: number; message: string }) {
     addToast(errorText[error.code] ?? error.message, 'error')
+  }
+
+  function patch(key: string, change: (conversation: Conversation) => Partial<Conversation>) {
+    setConversations((current) => {
+      const conversation = current[key]
+      if (!conversation) return current
+      return { ...current, [key]: { ...conversation, ...change(conversation) } as Conversation }
+    })
   }
 
   // ---- danh sách ----------------------------------------------------------
@@ -92,6 +123,65 @@ export default function useServerChat(deps: Deps) {
   async function refresh() {
     await loadOnline() // trước, để lời mời đang chờ có sẵn tên hiển thị
     await loadFriends()
+  }
+
+  // ---- chat 1-1 -----------------------------------------------------------
+
+  // CHAT_OPEN: báo server đang chat với ai và lấy lịch sử, gộp với tin đang có.
+  async function loadHistory(username: string) {
+    const key = dmKey(username)
+    const res = await request<{ history: WireMessage[] }>('CHAT_OPEN', { with: username })
+    if (!res.ok) {
+      patch(key, () => ({ loading: false }))
+      return fail(res.error)
+    }
+    patch(key, (conversation) => {
+      const known = new Set(conversation.messages.map((message) => message.msgId))
+      const fresh = res.data.history.filter((message) => !known.has(message.msg_id)).map((message) => ({ ...toMessage(message), displayName: nameOf(message.from) }))
+      const messages = [...fresh, ...conversation.messages].sort((a, b) =>
+        !a.system && !b.system ? a.ts - b.ts : 0,
+      )
+      return { messages, loading: false, peerStatus: 'ok' }
+    })
+  }
+
+  function openFriend(friend: Friend) {
+    const key = dmKey(friend.username)
+    setConversations((current) => {
+      const conversation = current[key] ?? newConversation(friend)
+      return { ...current, [key]: { ...conversation, unread: 0, loading: conversation.messages.length === 0 } }
+    })
+    deps.showConversation(key)
+    void loadHistory(friend.username)
+  }
+
+  function openDm(key: string) {
+    const conversation = deps.conversations[key]
+    if (conversation?.kind !== 'dm') return false
+    openFriend({ username: conversation.username, displayName: conversation.title, online: conversation.online })
+    return true
+  }
+
+  // Nút "Ngắt kết nối": dừng cuộc trò chuyện, bên kia nhận EVT_CHAT_CLOSED.
+  function closeChat(key: string) {
+    const conversation = deps.conversations[key]
+    if (conversation?.kind === 'dm') void request('CHAT_CLOSE', { with: conversation.username })
+  }
+
+  async function send(key: string, username: string, text: string) {
+    const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const message: UserMessage = { msgId: localId, from: me, text, ts: Date.now(), delivered: false, sending: true }
+    patch(key, (conversation) => ({ messages: [...conversation.messages, message] }))
+
+    const res = await request<{ msg_id: number; ts: number; delivered: boolean }>('MSG_SEND', { to: username, text })
+    const update: Partial<UserMessage> = res.ok
+      ? { msgId: res.data.msg_id, ts: res.data.ts, delivered: res.data.delivered, sending: false }
+      : { sending: false, failed: true }
+    patch(key, (conversation) => ({
+      messages: conversation.messages.map((item) => (!item.system && item.msgId === localId ? { ...item, ...update } : item)),
+    }))
+    if (res.ok) track('msg_send', { to: username })
+    else fail(res.error)
   }
 
   // ---- bạn bè -------------------------------------------------------------
@@ -143,7 +233,27 @@ export default function useServerChat(deps: Deps) {
 
   function setOnline(username: string, online: boolean) {
     setFriends((current) => current.map((user) => (user.username === username ? { ...user, online } : user)))
+    patch(dmKey(username), () => (online ? { online, peerStatus: 'ok' } : { online }))
     void loadOnline()
+    // Server đã quên cuộc chat khi người kia rớt: đang mở thì CHAT_OPEN lại.
+    if (online && deps.activeKey === dmKey(username)) void loadHistory(username)
+  }
+
+  function receiveMessage(wire: WireMessage) {
+    const key = dmKey(wire.from)
+    setConversations((current) => {
+      const conversation = current[key] ?? newConversation({ username: wire.from, displayName: nameOf(wire.from), online: true })
+      if (conversation.messages.some((message) => message.msgId === wire.msg_id)) return current
+      return {
+        ...current,
+        [key]: {
+          ...conversation,
+          peerStatus: 'ok',
+          unread: deps.activeKey === key ? 0 : conversation.unread + 1,
+          messages: [...conversation.messages, { ...toMessage(wire), displayName: nameOf(wire.from) }],
+        },
+      }
+    })
   }
 
   function handleEvent(type: string, data: EventData) {
@@ -151,6 +261,9 @@ export default function useServerChat(deps: Deps) {
     if (data.display_name) names.current.set(username, data.display_name)
 
     switch (type) {
+      case 'EVT_MSG':
+        receiveMessage(data as WireMessage)
+        break
       case 'EVT_FRIEND_REQUEST':
         setPendingIn((current) => addUnique(current, { username, displayName: nameOf(username), online: true }, (item) => item.username))
         addToast(`${nameOf(username)} đã gửi lời mời kết bạn.`)
@@ -174,16 +287,32 @@ export default function useServerChat(deps: Deps) {
       case 'EVT_USER_OFFLINE':
         setOnline(username, false)
         break
+      case 'EVT_PEER_DISCONNECTED':
+        patch(dmKey(username), () => ({ peerStatus: 'disconnected' }))
+        break
+      case 'EVT_CHAT_CLOSED':
+        patch(dmKey(username), (conversation) => ({
+          messages: [
+            ...conversation.messages,
+            { system: true, msgId: `system-${Date.now()}`, text: `${nameOf(username)} đã dừng cuộc trò chuyện` },
+          ],
+        }))
+        break
     }
   }
 
   // Đăng ký sự kiện một lần; luôn gọi bản mới nhất của hàm để không dùng state cũ.
-  const latest = useRef({ handleEvent, refresh, loadOnline })
+  const latest = useRef({ handleEvent, refresh, loadOnline, reopen: () => {} })
   useEffect(() => {
     latest.current = {
       handleEvent,
       refresh,
       loadOnline,
+      // Server quên "đang chat với ai" khi rớt kết nối nên phải CHAT_OPEN lại.
+      reopen: () => {
+        const conversation = deps.activeKey ? deps.conversations[deps.activeKey] : undefined
+        if (conversation?.kind === 'dm') void loadHistory(conversation.username)
+      },
     }
   })
 
@@ -194,7 +323,7 @@ export default function useServerChat(deps: Deps) {
     const offStatus = api.onStatus(({ state }) => {
       if (state !== 'restored') return
       // Đợi một nhịp để lõi chuyển sang 'open' thì request mới được nhận.
-      window.setTimeout(() => void latest.current.refresh(), 100)
+      window.setTimeout(() => void latest.current.refresh().then(() => latest.current.reopen()), 100)
     })
     void latest.current.refresh()
     const poll = window.setInterval(() => void latest.current.loadOnline(), ONLINE_POLL_MS)
@@ -206,6 +335,10 @@ export default function useServerChat(deps: Deps) {
   }, [live])
 
   return {
+    openFriend,
+    openDm,
+    closeChat,
+    send,
     sendFriendRequest,
     acceptFriend: (user: Friend) => void respond(user, true),
     rejectFriend: (user: Friend) => void respond(user, false),

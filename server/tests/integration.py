@@ -778,6 +778,26 @@ class FriendChatTest(unittest.TestCase):
         self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 7)
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
 
+    def test_chat_online_and_history(self):
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
+        self.befriend()
+        sent = self.call(self.ca, "MSG_SEND", to=self.b, text="xin chào")["data"]
+        self.assertTrue(sent["delivered"])
+        self.assertEqual(self.event(self.cb, "EVT_MSG")["text"], "xin chào")
+        history = self.call(self.cb, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
+        self.assertEqual([m["msg_id"] for m in history], [sent["msg_id"]])
+        self.assertEqual(self.code(self.cb, "CHAT_CLOSE", **{"with": self.a}), 0)
+
+    def test_chat_offline_peer(self):
+        self.befriend()
+        self.call(self.ca, "CHAT_OPEN", **{"with": self.b})
+        self.call(self.cb, "LOGOUT")
+        self.assertEqual(self.event(self.ca, "EVT_PEER_DISCONNECTED")["username"], self.b)
+        self.assertFalse(self.call(self.ca, "MSG_SEND", to=self.b, text="sau")["data"]["delivered"])
+        again = self.login(self.b, register=False)
+        history = self.call(again, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
+        self.assertEqual(history[-1]["text"], "sau")
+
     def test_message_limits(self):
         self.befriend()
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
