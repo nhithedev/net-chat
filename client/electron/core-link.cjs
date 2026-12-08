@@ -30,11 +30,13 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   let nextId = 1
   const pending = new Map() // id -> { type, resolve, timer }
   let waiters = [] // đang chờ kết quả của connect()
+  let session = null // người đang đăng nhập; renderer hỏi lại sau khi tải lại trang (F5)
 
   function setState(next, reason) {
     onStatus?.({ state: next, reason }) // giao diện thấy cả 'restored'
     // 'restored' chỉ là mốc báo; ngay sau đó lõi báo 'open'.
     state = next === 'restored' ? 'open' : next
+    if (state === 'closed') session = null
     if (state === 'open' || state === 'closed') {
       const w = waiters
       waiters = []
@@ -80,7 +82,9 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
           if (p.type === 'LOGIN' && typeof data.token === 'string') {
             writeFrame(K_CTRL, { cmd: 'set_session', token: data.token })
             delete data.token
+            session = { username: data.username, display_name: data.display_name }
           } else if (p.type === 'LOGOUT') {
+            session = null
             // Lệnh close xóa token ở lõi và đóng ngay, để màn đăng nhập kế tiếp
             // luôn mở kết nối mới thay vì dùng lại kết nối server sắp đóng.
             writeFrame(K_CTRL, { cmd: 'close' })
@@ -90,6 +94,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
           p.resolve({ ok: false, error: msg.error })
         }
       } else if (typeof msg.type === 'string' && msg.type.startsWith('EVT_')) {
+        if (msg.type === 'EVT_KICKED' && msg.data?.reason === 'login_elsewhere') session = null
         onEvent?.(msg)
       }
       // PONG và response muộn (đã quá hạn) bị bỏ qua.
@@ -148,6 +153,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   }
 
   function disconnect() {
+    session = null
     if (core && state !== 'closed') writeFrame(K_CTRL, { cmd: 'close' })
     return Promise.resolve()
   }
@@ -172,7 +178,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
     }
   }
 
-  return { connect, disconnect, request, stop, getState: () => state }
+  return { connect, disconnect, request, stop, getState: () => state, getSession: () => session }
 }
 
 module.exports = { createCoreLink }

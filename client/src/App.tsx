@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import SessionRestoring from './components/auth/SessionRestoring'
 import DisconnectedScreen from './components/feedback/DisconnectedScreen'
 import KickedScreen from './components/feedback/KickedScreen'
@@ -23,9 +23,19 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<Account | null>(null)
   const [screen, setScreen] = useState<'chat' | 'account'>('chat')
   const [fatalState, setFatalState] = useState<FatalState | null>(null)
-  const [restoring, setRestoring] = useState(false)
+  const [restoring, setRestoring] = useState(() => window.netchat !== undefined)
   const [blockedUsers, setBlockedUsers] = useState<User[]>([])
   const activity = useActivityLogStore(currentUser?.username)
+
+  // F5: kết nối TCP vẫn nằm ở lõi, chỉ cần hỏi main xem đang đăng nhập ai.
+  useEffect(() => {
+    const api = window.netchat
+    if (!api) return
+    void api.getSession().then((session) => {
+      if (session) setCurrentUser({ username: session.username, displayName: session.display_name, password: '' })
+      setRestoring(false)
+    })
+  }, [])
 
   // Quay về màn đăng nhập. Gửi LOGOUT để server hủy token và báo bạn bè offline;
   // khi kết nối đã mất (bị đá, hết phiên) request tự thất bại và disconnect dọn nốt.
@@ -44,6 +54,7 @@ export default function App() {
   }
 
   function retryConnection() {
+    if (window.netchat) return logout() // phiên đã mất, phải đăng nhập lại
     setFatalState(null)
     setRestoring(true)
     window.setTimeout(() => setRestoring(false), RESTORE_MS)
