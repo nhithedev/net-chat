@@ -1,5 +1,5 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
-import { addUnique } from '../lib/list'
+import { addUnique, removeBy } from '../lib/list'
 import type { NetchatResult } from '../lib/netchat'
 import type {
   ActionResult,
@@ -109,6 +109,15 @@ export default function useServerChat(deps: Deps) {
     return { ok: true }
   }
 
+  async function respond(user: Friend, accept: boolean) {
+    const res = await request(accept ? 'FRIEND_ACCEPT' : 'FRIEND_REJECT', { from: user.username })
+    if (res.ok) {
+      track(accept ? 'friend_accept' : 'friend_reject', { from: user.username })
+      if (accept) addToast(`${user.displayName} đã trở thành bạn bè.`)
+    } else fail(res.error)
+    await loadFriends()
+  }
+
   // ---- event từ server ----------------------------------------------------
 
   function setOnline(username: string, online: boolean) {
@@ -124,6 +133,14 @@ export default function useServerChat(deps: Deps) {
       case 'EVT_FRIEND_REQUEST':
         setPendingIn((current) => addUnique(current, { username, displayName: nameOf(username), online: true }, (item) => item.username))
         addToast(`${nameOf(username)} đã gửi lời mời kết bạn.`)
+        break
+      case 'EVT_FRIEND_ACCEPTED':
+        addToast(`${nameOf(username)} đã chấp nhận lời mời kết bạn.`)
+        void loadFriends()
+        break
+      case 'EVT_FRIEND_REJECTED':
+        setPendingOut((current) => removeBy(current, (item) => item.username, username))
+        addToast(`${nameOf(username)} đã từ chối lời mời kết bạn.`)
         break
       case 'EVT_USER_ONLINE':
         setOnline(username, true)
@@ -165,5 +182,7 @@ export default function useServerChat(deps: Deps) {
 
   return {
     sendFriendRequest,
+    acceptFriend: (user: Friend) => void respond(user, true),
+    rejectFriend: (user: Friend) => void respond(user, false),
   }
 }
