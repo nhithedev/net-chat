@@ -126,7 +126,9 @@ export default function useChatPrototype(
   const nextGroupId = useRef(1000) // id tạm đến khi server cấp group_id
 
   const isOnline = (username: string, fallback = false) =>
-    presenceUsers.find((user) => user.username === username)?.online ?? fallback
+    (live ? friends.find((user) => user.username === username)?.online : undefined) ??
+    presenceUsers.find((user) => user.username === username)?.online ??
+    fallback
 
   useServerChat({
     live,

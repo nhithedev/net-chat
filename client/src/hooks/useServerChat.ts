@@ -7,6 +7,7 @@ import type {
   LogDetail,
   Toast,
 } from '../types/domain'
+import { ErrorCode } from '../types/protocol'
 
 // Bạn bè, người online và chat 1-1 với server thật (protocol-v2 mục 5.2-5.4).
 // Chỉ hoạt động trong Electron; chạy trên trình duyệt thì useChatPrototype dùng dữ liệu giả.
@@ -29,9 +30,19 @@ type Deps = {
 }
 
 type WireUser = { username: string; display_name: string; online?: boolean }
+type WireMessage = { msg_id: number; from: string; text: string; ts: number }
+type EventData = Partial<WireMessage> & { username?: string; display_name?: string }
 
 // Người dùng không phải bạn bè không có event online/offline nên phải hỏi lại định kỳ.
 const ONLINE_POLL_MS = 5000
+
+const errorText: Partial<Record<number, string>> = {
+  [ErrorCode.NotFriends]: 'Hai người không còn là bạn bè.',
+  [ErrorCode.NotFound]: 'Không tìm thấy người dùng hoặc lời mời.',
+  [ErrorCode.AlreadyExists]: 'Đã là bạn bè hoặc đã có lời mời đang chờ.',
+  [ErrorCode.TooLarge]: 'Tin nhắn vượt quá 4000 byte.',
+  [ErrorCode.RateLimit]: 'Bạn thao tác quá nhanh.',
+}
 
 function request<T = Record<string, unknown>>(type: string, data?: object): Promise<NetchatResult<T>> {
   const api = window.netchat
@@ -40,8 +51,14 @@ function request<T = Record<string, unknown>>(type: string, data?: object): Prom
 }
 
 export default function useServerChat(deps: Deps) {
-  const { live, me, setOnlineUsers } = deps
+  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, addToast } = deps
   const names = useRef(new Map<string, string>()) // username -> display_name đã biết
+
+  const nameOf = (username: string) => names.current.get(username) ?? username
+
+  function fail(error: { code: number; message: string }) {
+    addToast(errorText[error.code] ?? error.message, 'error')
+  }
 
   // ---- danh sách ----------------------------------------------------------
 
@@ -56,14 +73,50 @@ export default function useServerChat(deps: Deps) {
     )
   }
 
+  async function loadFriends() {
+    const res = await request<{ friends: WireUser[]; pending_in: string[]; pending_out: string[] }>('FRIEND_LIST')
+    if (!res.ok) return fail(res.error)
+    res.data.friends.forEach((user) => names.current.set(user.username, user.display_name))
+    const pending = (username: string): Friend => ({ username, displayName: nameOf(username), online: false })
+    setFriends(
+      res.data.friends.map((user) => ({ username: user.username, displayName: user.display_name, online: Boolean(user.online) })),
+    )
+    setPendingIn(res.data.pending_in.map(pending))
+    setPendingOut(res.data.pending_out.map(pending))
+  }
+
   async function refresh() {
     await loadOnline() // trước, để lời mời đang chờ có sẵn tên hiển thị
+    await loadFriends()
+  }
+
+  // ---- event từ server ----------------------------------------------------
+
+  function setOnline(username: string, online: boolean) {
+    setFriends((current) => current.map((user) => (user.username === username ? { ...user, online } : user)))
+    void loadOnline()
+  }
+
+  function handleEvent(type: string, data: EventData) {
+    const username = data.username ?? data.from ?? ''
+    if (data.display_name) names.current.set(username, data.display_name)
+
+    switch (type) {
+      case 'EVT_USER_ONLINE':
+        setOnline(username, true)
+        addToast(`${nameOf(username)} đang online.`)
+        break
+      case 'EVT_USER_OFFLINE':
+        setOnline(username, false)
+        break
+    }
   }
 
   // Đăng ký sự kiện một lần; luôn gọi bản mới nhất của hàm để không dùng state cũ.
-  const latest = useRef({ refresh, loadOnline })
+  const latest = useRef({ handleEvent, refresh, loadOnline })
   useEffect(() => {
     latest.current = {
+      handleEvent,
       refresh,
       loadOnline,
     }
@@ -72,9 +125,17 @@ export default function useServerChat(deps: Deps) {
   useEffect(() => {
     const api = window.netchat
     if (!live || !api) return
+    const offEvent = api.onEvent((evt) => latest.current.handleEvent(evt.type, (evt.data ?? {}) as EventData))
+    const offStatus = api.onStatus(({ state }) => {
+      if (state !== 'restored') return
+      // Đợi một nhịp để lõi chuyển sang 'open' thì request mới được nhận.
+      window.setTimeout(() => void latest.current.refresh(), 100)
+    })
     void latest.current.refresh()
     const poll = window.setInterval(() => void latest.current.loadOnline(), ONLINE_POLL_MS)
     return () => {
+      offEvent()
+      offStatus()
       window.clearInterval(poll)
     }
   }, [live])
