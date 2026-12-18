@@ -274,12 +274,16 @@ static void handle_msg_send(net_conn_t *c, const msg_request_t *req)
     char to[21];
     const char *text;
     if (!get_user(req, "to", to) || !msg_get_str(req, "text", &text) ||
-        strcmp(to, me->username) == 0 || !msg_str_len_between(text, 1, TEXT_MAX_BYTES)) {
+        strcmp(to, me->username) == 0) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
     if (strlen(text) > TEXT_MAX_BYTES) {           /* giới hạn tính theo byte */
         msg_reply_error(c, req, ERR_TOO_LARGE, NULL);
+        return;
+    }
+    if (!msg_str_len_between(text, 1, TEXT_MAX_BYTES)) {   /* rỗng hoặc UTF-8 hỏng */
+        msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
 

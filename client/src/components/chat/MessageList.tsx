@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { formatFullTime, formatTime } from '../../lib/format'
 import type { ChatMessage } from '../../types/domain'
 import EmptyState from '../common/EmptyState'
@@ -20,6 +21,13 @@ function isSameBurst(a: ChatMessage | undefined, b: ChatMessage | undefined): bo
 }
 
 export default function MessageList({ messages, currentUser, loading }: MessageListProps) {
+  // Tin mới thì tự cuộn xuống cuối.
+  const end = useRef<HTMLDivElement>(null)
+  const lastId = messages.at(-1)?.msgId
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [lastId, loading])
+
   if (loading) {
     return (
       <div className="message-list">
@@ -52,14 +60,16 @@ export default function MessageList({ messages, currentUser, loading }: MessageL
             sender={mine || continued ? undefined : message.displayName || message.from}
             time={continued ? undefined : formatTime(message.ts)}
             fullTime={formatFullTime(message.ts)}
-            showStatus={lastOfBurst}
+            showStatus={mine && lastOfBurst}
             delivered={message.delivered}
             sending={message.sending}
+            failed={message.failed}
           >
             {message.text}
           </MessageBubble>
         )
       })}
+      <div ref={end} />
     </div>
   )
 }

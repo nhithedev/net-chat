@@ -12,6 +12,7 @@ type MessageBubbleProps = {
   showStatus?: boolean
   delivered?: boolean
   sending?: boolean
+  failed?: boolean
 }
 
 export default function MessageBubble({
@@ -24,6 +25,7 @@ export default function MessageBubble({
   showStatus = true,
   delivered = true,
   sending = false,
+  failed = false,
 }: MessageBubbleProps) {
   const pending = sending || !delivered
   return (
@@ -42,7 +44,7 @@ export default function MessageBubble({
         </div>
         {showStatus && (
           <small className="bubble-row__delivery" data-pending={pending || undefined}>
-            {sending ? 'Đang gửi' : delivered ? 'Đã gửi' : 'Chưa gửi'}
+            {sending ? 'Đang gửi' : failed ? 'Gửi lỗi' : delivered ? 'Đã giao' : 'Chưa giao'}
           </small>
         )}
       </div>

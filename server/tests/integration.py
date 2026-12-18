@@ -698,6 +698,114 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(r["error"]["code"], 1)
 
 
+class FriendChatTest(unittest.TestCase):
+    """ONLINE_LIST, bạn bè và chat 1-1 giữa hai kết nối thật."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = Server(SERVER)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def setUp(self):
+        FriendChatTest.seq = getattr(FriendChatTest, "seq", 0) + 1
+        self.a = ("fa%d_%s" % (self.seq, RUN_ID))[:20]
+        self.b = ("fb%d_%s" % (self.seq, RUN_ID))[:20]
+        self.ca, self.cb = self.login(self.a), self.login(self.b)
+
+    def login(self, user, register=True):
+        c = Client(self.server.port)
+        self.addCleanup(c.close)
+        c.events = []
+        if register:
+            self.call(c, "REGISTER", username=user, password="123456", display_name=user)
+        self.assertTrue(self.call(c, "LOGIN", username=user, password="123456")["ok"])
+        return c
+
+    def call(self, c, type_, **data):
+        c.send_msg({"type": type_, "id": "f-1", "data": data})
+        while True:
+            m = c.recv_msg()
+            if m.get("id") == "f-1":
+                return m
+            c.events.append(m)
+
+    def code(self, c, type_, **data):
+        res = self.call(c, type_, **data)
+        return 0 if res["ok"] else res["error"]["code"]
+
+    def event(self, c, type_):
+        while True:
+            for i, m in enumerate(c.events):
+                if m["type"] == type_:
+                    return c.events.pop(i)["data"]
+            c.events.append(c.recv_msg())
+
+    def befriend(self):
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_FRIEND_REQUEST")["from"], self.a)
+        self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 0)
+        self.assertEqual(self.event(self.ca, "EVT_FRIEND_ACCEPTED")["username"], self.b)
+
+    def test_online_list(self):
+        users = [u["username"] for u in self.call(self.ca, "ONLINE_LIST")["data"]["users"]]
+        self.assertIn(self.a, users)
+        self.assertIn(self.b, users)
+
+    def test_friend_request_errors(self):
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.a), 1)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to="khong_ton_tai"), 7)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 6)
+        pending = self.call(self.cb, "FRIEND_LIST")["data"]
+        self.assertEqual(pending["pending_in"], [self.a])
+
+    def test_reject_then_request_again(self):
+        self.code(self.ca, "FRIEND_REQUEST", to=self.b)
+        self.assertEqual(self.code(self.cb, "FRIEND_REJECT", **{"from": self.a}), 0)
+        self.assertEqual(self.event(self.ca, "EVT_FRIEND_REJECTED")["username"], self.b)
+        self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 7)
+        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
+
+    def test_friend_list_and_remove(self):
+        self.befriend()
+        friends = self.call(self.ca, "FRIEND_LIST")["data"]["friends"]
+        self.assertEqual(friends, [{"username": self.b, "display_name": self.b, "online": True}])
+        self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_FRIEND_REMOVED")["username"], self.a)
+        self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 7)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
+
+    def test_chat_online_and_history(self):
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
+        self.befriend()
+        sent = self.call(self.ca, "MSG_SEND", to=self.b, text="xin chào")["data"]
+        self.assertTrue(sent["delivered"])
+        self.assertEqual(self.event(self.cb, "EVT_MSG")["text"], "xin chào")
+        history = self.call(self.cb, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
+        self.assertEqual([m["msg_id"] for m in history], [sent["msg_id"]])
+        self.assertEqual(self.code(self.cb, "CHAT_CLOSE", **{"with": self.a}), 0)
+
+    def test_chat_offline_peer(self):
+        self.befriend()
+        self.call(self.ca, "CHAT_OPEN", **{"with": self.b})
+        self.call(self.cb, "LOGOUT")
+        self.assertEqual(self.event(self.ca, "EVT_PEER_DISCONNECTED")["username"], self.b)
+        self.assertFalse(self.call(self.ca, "MSG_SEND", to=self.b, text="sau")["data"]["delivered"])
+        again = self.login(self.b, register=False)
+        history = self.call(again, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
+        self.assertEqual(history[-1]["text"], "sau")
+
+    def test_message_limits(self):
+        self.befriend()
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4000), 0)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4001), 8)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="ộ" * 2000), 8)
+
+
 class TimeoutTest(unittest.TestCase):
     """Dùng bản server timeout ngắn: 2 giây chưa đăng nhập, 4 giây im lặng."""
 

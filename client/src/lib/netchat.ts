@@ -11,6 +11,8 @@ export interface NetchatApi {
   connect(opts?: { host?: string; port?: number }): Promise<{ ok: true } | { ok: false; error: NetchatError }>
   disconnect(): Promise<void>
   request<T = Record<string, unknown>>(type: string, data?: object): Promise<NetchatResult<T>>
+  /** Phiên đang mở ở main (null nếu chưa đăng nhập); dùng để vào lại sau F5. */
+  getSession(): Promise<{ username: string; display_name: string } | null>
   onEvent(cb: (evt: { type: string; data: unknown }) => void): () => void
   onStatus(cb: (s: { state: 'connecting' | 'open' | 'reconnecting' | 'restored' | 'closed'; reason?: string }) => void): () => void
 }

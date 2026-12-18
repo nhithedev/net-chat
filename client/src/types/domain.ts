@@ -57,6 +57,7 @@ export interface UserMessage {
   ts: number // Unix epoch mili-giây
   delivered: boolean
   sending?: boolean
+  failed?: boolean // server từ chối hoặc không gửi được
 }
 
 export interface SystemMessage {

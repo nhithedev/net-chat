@@ -32,6 +32,7 @@ function setupCoreLink() {
   // Renderer chỉ gọi những kênh này qua preload; không có quyền ra mạng.
   ipcMain.handle('netchat:connect', (_e, opts) => link.connect(opts))
   ipcMain.handle('netchat:disconnect', () => link.disconnect())
+  ipcMain.handle('netchat:session', () => link.getSession())
   ipcMain.handle('netchat:request', (_e, type, data) => link.request(type, data))
 }
 

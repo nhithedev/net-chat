@@ -42,7 +42,7 @@ export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKick
   const { state, actions } = chat
 
   // Người khác kết nối/ngắt kết nối: cập nhật danh sách online và ghi log kết nối.
-  useMockPresence(state.userDirectory, (username, online) => {
+  useMockPresence(state.live ? [] : state.userDirectory, (username, online) => {
     actions.setUserPresence(username, online)
     if (online) activity.connect(username)
     else activity.disconnect(username)

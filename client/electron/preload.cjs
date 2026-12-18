@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('netchat', {
   connect: (opts) => ipcRenderer.invoke('netchat:connect', opts),
   disconnect: () => ipcRenderer.invoke('netchat:disconnect'),
   request: (type, data) => ipcRenderer.invoke('netchat:request', type, data),
+  getSession: () => ipcRenderer.invoke('netchat:session'),
   onEvent: (cb) => subscribe('netchat:event', cb),
   onStatus: (cb) => subscribe('netchat:status', cb),
 })

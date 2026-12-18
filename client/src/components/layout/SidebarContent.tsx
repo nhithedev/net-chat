@@ -40,7 +40,7 @@ export default function SidebarContent() {
         onInfo={actions.openFriendInfo}
         onAccept={actions.acceptFriend}
         onReject={actions.rejectFriend}
-        onCancel={actions.cancelFriendRequest}
+        onCancel={state.live ? undefined : actions.cancelFriendRequest}
       />
     )
   }
