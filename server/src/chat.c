@@ -1,5 +1,5 @@
 /*
- * chat.c - ONLINE_LIST, bạn bè, chat 1-1 và các event đi kèm.
+ * chat.c - ONLINE_LIST, USER_SEARCH, bạn bè, chat 1-1, tin offline (OFFLINE_ACK) và các event đi kèm.
  * Mọi hàm chạy trong thread epoll duy nhất (xem net.h), không cần khóa.
  */
 #include "chat.h"
@@ -10,40 +10,118 @@
 #include "auth.h"
 #include "msg.h"
 
-#define HISTORY_LIMIT   50
-#define TEXT_MAX_BYTES  4000
-
 /* ---------------------------------------------------------------- tiện ích */
 
-/* Người dùng đã đăng nhập của kết nối (handler chỉ chạy sau khi qua kiểm tra auth). */
-static store_user_t *me_of(net_conn_t *c)
+bool chat_push_to(const store_user_t *u, const char *evt, json_builder_t *d)
 {
-    return net_conn_get_data(c);
+    if (d && store_user_online(u))
+        return msg_push_event(u->conn, evt, d) == 0;
+    jb_free(d);
+    return false;
 }
 
-/* Gửi event cho user nếu họ đang online. */
-static void push_to(const store_user_t *u, const char *evt, json_builder_t *d)
+/* Event {username[, display_name]} cho `to`; display_name NULL thì bỏ. */
+static bool push_user(const store_user_t *to, const char *evt, const char *username,
+                      const char *display_name)
 {
-    if (u && u->conn)
-        msg_push_event(u->conn, evt, d);
-    else
-        jb_free(d);
+    json_builder_t *d = jb_object();
+    jb_put_str(d, "username", username);
+    if (display_name)
+        jb_put_str(d, "display_name", display_name);
+    return chat_push_to(to, evt, d);
 }
 
-/* Đọc trường username trong data, chuẩn hóa chữ thường. */
-static bool get_user(const msg_request_t *req, const char *key, char *out)
+bool chat_get_user(const msg_request_t *req, const char *key, char *out)
 {
     const char *raw;
     return msg_get_str(req, key, &raw) && auth_normalize_username(raw, out);
 }
 
+bool chat_check_text(net_conn_t *c, const msg_request_t *req, const char *text)
+{
+    if (strlen(text) > CHAT_TEXT_MAX_BYTES) {          /* giới hạn tính theo byte */
+        msg_reply_error(c, req, ERR_TOO_LARGE, NULL);
+        return false;
+    }
+    if (!msg_str_len_between(text, 1, CHAT_TEXT_MAX_BYTES)) {   /* rỗng hoặc UTF-8 hỏng */
+        msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
+        return false;
+    }
+    return true;
+}
+
+store_user_t *chat_find_user(net_conn_t *c, const msg_request_t *req, const char *name)
+{
+    store_user_t *u = store_user_find(name);
+    if (!u)
+        msg_reply_error(c, req, ERR_NOT_FOUND, "Không có người dùng này");
+    return u;
+}
+
+store_user_t *chat_friend(net_conn_t *c, const msg_request_t *req, const char *name)
+{
+    store_user_t *u = chat_find_user(c, req, name);
+    if (u && !store_are_friends(auth_conn_user(c)->username, name)) {
+        msg_reply_error(c, req, ERR_NOT_FRIENDS, NULL);
+        return NULL;
+    }
+    return u;
+}
+
+bool chat_store_ok(net_conn_t *c, const msg_request_t *req, store_status_t st, const char *msg)
+{
+    static const err_code_t CODE[] = {
+        [STORE_NOT_FOUND] = ERR_NOT_FOUND,
+        [STORE_EXISTS]    = ERR_ALREADY_EXISTS,
+        [STORE_FULL]      = ERR_TOO_LARGE,
+        [STORE_ERROR]     = ERR_INTERNAL,
+    };
+    if (st == STORE_OK)
+        return true;
+    if (st == STORE_FULL)
+        msg = "Nhóm đã đủ 100 người";
+    msg_reply_error(c, req, CODE[st], st == STORE_ERROR ? NULL : msg);
+    return false;
+}
+
+/* {username, display_name, online}: dạng một user trong FRIEND_LIST và USER_SEARCH. */
+static json_builder_t *user_json(const char *username, const char *display_name, bool online)
+{
+    json_builder_t *o = jb_object();
+    jb_put_str(o, "username", username);
+    jb_put_str(o, "display_name", display_name);
+    jb_put_bool(o, "online", online);
+    return o;
+}
+
+void chat_user_cb(const char *username, const char *display_name, void *ud)
+{
+    jb_add_obj(ud, user_json(username, display_name, store_user_online(store_user_find(username))));
+}
+
+json_builder_t *chat_msg_json(long long msg_id, const char *from, const char *text,
+                              long long ts_ms)
+{
+    json_builder_t *o = jb_object();
+    jb_put_int(o, "msg_id", msg_id);
+    jb_put_str(o, "from", from);
+    jb_put_str(o, "text", text);
+    jb_put_int(o, "ts", ts_ms);
+    return o;
+}
+
+void chat_history_cb(long long msg_id, const char *from, const char *text,
+                     long long ts_ms, void *ud)
+{
+    jb_add_obj(ud, chat_msg_json(msg_id, from, text, ts_ms));
+}
+
 /* ---------------------------------------------------------------- ONLINE_LIST */
 
+/* ONLINE_LIST chỉ có username và display_name (mọi user ở đây đều đang online). */
 static void online_cb(const char *username, const char *display_name, void *ud)
 {
     json_builder_t *o = jb_object();
-    if (!o)
-        return;
     jb_put_str(o, "username", username);
     jb_put_str(o, "display_name", display_name);
     jb_add_obj(ud, o);
@@ -52,14 +130,63 @@ static void online_cb(const char *username, const char *display_name, void *ud)
 static void handle_online_list(net_conn_t *c, const msg_request_t *req)
 {
     json_builder_t *d = jb_object(), *arr = jb_array();
-    if (!d || !arr) {
+    store_online_each(online_cb, arr);
+    jb_put_arr(d, "users", arr);
+    msg_reply_ok(c, req, d);
+}
+
+/* ---------------------------------------------------------------- USER_SEARCH */
+
+#define SEARCH_QUERY_MAX_CHARS 30     /* bằng display_name dài nhất */
+#define SEARCH_LIMIT_DEFAULT   20
+#define SEARCH_LIMIT_MAX       50
+
+static void search_cb(const char *username, const char *display_name, bool online,
+                      store_rel_t rel, void *ud)
+{
+    static const char *const REL[] = {
+        [REL_NONE] = "none", [REL_FRIEND] = "friend",
+        [REL_PENDING_OUT] = "pending_out", [REL_PENDING_IN] = "pending_in",
+    };
+    json_builder_t *o = user_json(username, display_name, online);
+    jb_put_str(o, "relation", REL[rel]);
+    jb_add_obj(ud, o);
+}
+
+/* Tham số tùy chọn: vắng thì dùng `def`; có mà sai kiểu hoặc ngoài [min, max] thì false. */
+static bool optional_int(const msg_request_t *req, const char *key, int64_t min, int64_t max,
+                         int64_t def, int64_t *out)
+{
+    *out = def;
+    if (!msg_has(req, key))
+        return true;
+    return msg_get_int(req, key, out) && *out >= min && *out <= max;
+}
+
+/* Tìm trong mọi user đã đăng ký (không riêng người online); xem protocol-v2.md mục 5.2. */
+static void handle_user_search(net_conn_t *c, const msg_request_t *req)
+{
+    store_user_t *me = auth_conn_user(c);
+    const char *query = "";
+    int64_t limit, offset;
+    if ((msg_has(req, "query") && !msg_get_str(req, "query", &query)) ||
+        !msg_str_len_between(query, 0, SEARCH_QUERY_MAX_CHARS) ||
+        !optional_int(req, "limit", 1, SEARCH_LIMIT_MAX, SEARCH_LIMIT_DEFAULT, &limit) ||
+        !optional_int(req, "offset", 0, INT32_MAX, 0, &offset)) {
+        msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
+        return;
+    }
+
+    json_builder_t *d = jb_object(), *arr = jb_array();
+    long long total = 0;
+    if (!store_user_search(me->username, query, (int)limit, (int)offset, search_cb, arr, &total)) {
         jb_free(d);
         jb_free(arr);
         msg_reply_error(c, req, ERR_INTERNAL, NULL);
         return;
     }
-    store_online_each(online_cb, arr);
     jb_put_arr(d, "users", arr);
+    jb_put_int(d, "total", total);
     msg_reply_ok(c, req, d);
 }
 
@@ -75,21 +202,13 @@ static void notify_friend_cb(const char *username, const char *display_name, voi
     (void)display_name;
     struct notify_ctx *x = ud;
     store_user_t *f = store_user_find(username);
-    if (!f || !f->conn)
+    if (!store_user_online(f))    /* kết nối đang đóng dở: không gửi, khỏi sinh dòng DROP */
         return;
 
-    json_builder_t *d = jb_object();
-    if (d) {
-        jb_put_str(d, "username", x->me->username);
-        msg_push_event(f->conn, x->login ? "EVT_USER_ONLINE" : "EVT_USER_OFFLINE", d);
-    }
+    push_user(f, x->login ? "EVT_USER_ONLINE" : "EVT_USER_OFFLINE", x->me->username, NULL);
     /* Bạn đang mở chat 1-1 với người vừa rớt: báo riêng (protocol 4.5). */
     if (!x->login && strcmp(f->chat_with, x->me->username) == 0) {
-        json_builder_t *p = jb_object();
-        if (p) {
-            jb_put_str(p, "username", x->me->username);
-            msg_push_event(f->conn, "EVT_PEER_DISCONNECTED", p);
-        }
+        push_user(f, "EVT_PEER_DISCONNECTED", x->me->username, NULL);
         f->chat_with[0] = '\0';
     }
 }
@@ -111,119 +230,63 @@ void chat_on_disconnect(store_user_t *u)
 
 static void handle_friend_request(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char to[21];
-    if (!get_user(req, "to", to) || strcmp(to, me->username) == 0) {
+    store_user_t *me = auth_conn_user(c);
+    char to[STORE_USERNAME_MAX + 1];
+    if (!chat_get_user(req, "to", to) || strcmp(to, me->username) == 0) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
+    store_user_t *peer = chat_find_user(c, req, to);
+    if (!peer || !chat_store_ok(c, req, store_friend_request(me->username, to),
+                                "Đã là bạn bè hoặc đã gửi lời mời"))
+        return;
 
-    switch (store_friend_request(me->username, to)) {
-    case STORE_OK: {
-        net_log(c, "kết bạn: %s mời %s", me->username, to);
-        msg_reply_ok(c, req, NULL);
-        json_builder_t *d = jb_object();
-        if (d) {
-            jb_put_str(d, "from", me->username);
-            jb_put_str(d, "display_name", me->display_name);
-        }
-        push_to(store_user_find(to), "EVT_FRIEND_REQUEST", d);
-        break;
-    }
-    case STORE_EXISTS:
-        msg_reply_error(c, req, ERR_ALREADY_EXISTS, "Đã là bạn bè hoặc đã gửi lời mời");
-        break;
-    case STORE_NOT_FOUND:
-        msg_reply_error(c, req, ERR_NOT_FOUND, "Không có người dùng này");
-        break;
-    default:
-        msg_reply_error(c, req, ERR_INTERNAL, NULL);
-        break;
-    }
+    net_log(c, "kết bạn: %s mời %s", me->username, to);
+    msg_reply_ok(c, req, NULL);
+    json_builder_t *d = jb_object();
+    jb_put_str(d, "from", me->username);
+    jb_put_str(d, "display_name", me->display_name);
+    chat_push_to(peer, "EVT_FRIEND_REQUEST", d);
 }
 
-/* ACCEPT / REJECT dùng chung: khác nhau ở hàm store và event gửi lại. */
-static void respond_request(net_conn_t *c, const msg_request_t *req, bool accept)
+/* FRIEND_ACCEPT và FRIEND_REJECT dùng chung: khác nhau ở hàm store và event gửi lại. */
+static void handle_friend_respond(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char from[21];
-    if (!get_user(req, "from", from)) {
+    store_user_t *me = auth_conn_user(c);
+    bool accept = msg_req_type(req) == MSG_FRIEND_ACCEPT;
+    char from[STORE_USERNAME_MAX + 1];
+    if (!chat_get_user(req, "from", from)) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
 
     store_status_t st = accept ? store_friend_accept(me->username, from)
                                : store_friend_reject(me->username, from);
-    if (st == STORE_NOT_FOUND) {
-        msg_reply_error(c, req, ERR_NOT_FOUND, "Không có lời mời từ người này");
+    if (!chat_store_ok(c, req, st, "Không có lời mời từ người này"))
         return;
-    }
-    if (st != STORE_OK) {
-        msg_reply_error(c, req, ERR_INTERNAL, NULL);
-        return;
-    }
 
     net_log(c, "kết bạn: %s %s lời mời của %s", me->username,
             accept ? "chấp nhận" : "từ chối", from);
     msg_reply_ok(c, req, NULL);
-
-    json_builder_t *d = jb_object();
-    if (d) {
-        jb_put_str(d, "username", me->username);
-        if (accept)
-            jb_put_str(d, "display_name", me->display_name);
-    }
-    push_to(store_user_find(from), accept ? "EVT_FRIEND_ACCEPTED" : "EVT_FRIEND_REJECTED", d);
-}
-
-static void handle_friend_accept(net_conn_t *c, const msg_request_t *req)
-{
-    respond_request(c, req, true);
-}
-
-static void handle_friend_reject(net_conn_t *c, const msg_request_t *req)
-{
-    respond_request(c, req, false);
+    push_user(store_user_find(from), accept ? "EVT_FRIEND_ACCEPTED" : "EVT_FRIEND_REJECTED",
+              me->username, accept ? me->display_name : NULL);
 }
 
 static void handle_friend_remove(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char other[21];
-    if (!get_user(req, "username", other)) {
+    store_user_t *me = auth_conn_user(c);
+    char other[STORE_USERNAME_MAX + 1];
+    if (!chat_get_user(req, "username", other)) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
-
-    store_status_t st = store_friend_remove(me->username, other);
-    if (st == STORE_NOT_FOUND) {
-        msg_reply_error(c, req, ERR_NOT_FOUND, "Hai người không phải bạn bè");
+    if (!chat_store_ok(c, req, store_friend_remove(me->username, other),
+                       "Hai người không phải bạn bè"))
         return;
-    }
-    if (st != STORE_OK) {
-        msg_reply_error(c, req, ERR_INTERNAL, NULL);
-        return;
-    }
 
     net_log(c, "hủy kết bạn: %s - %s", me->username, other);
     msg_reply_ok(c, req, NULL);
-
-    json_builder_t *d = jb_object();
-    if (d)
-        jb_put_str(d, "username", me->username);
-    push_to(store_user_find(other), "EVT_FRIEND_REMOVED", d);
-}
-
-static void friend_cb(const char *username, const char *display_name, void *ud)
-{
-    json_builder_t *o = jb_object();
-    if (!o)
-        return;
-    store_user_t *f = store_user_find(username);
-    jb_put_str(o, "username", username);
-    jb_put_str(o, "display_name", display_name);
-    jb_put_bool(o, "online", f && f->conn);
-    jb_add_obj(ud, o);
+    push_user(store_user_find(other), "EVT_FRIEND_REMOVED", me->username, NULL);
 }
 
 static void name_cb(const char *username, const char *display_name, void *ud)
@@ -234,17 +297,9 @@ static void name_cb(const char *username, const char *display_name, void *ud)
 
 static void handle_friend_list(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
+    store_user_t *me = auth_conn_user(c);
     json_builder_t *d = jb_object(), *fr = jb_array(), *in = jb_array(), *out = jb_array();
-    if (!d || !fr || !in || !out) {
-        jb_free(d);
-        jb_free(fr);
-        jb_free(in);
-        jb_free(out);
-        msg_reply_error(c, req, ERR_INTERNAL, NULL);
-        return;
-    }
-    store_friends_each(me->username, friend_cb, fr);
+    store_friends_each(me->username, chat_user_cb, fr);
     store_pending_in_each(me->username, name_cb, in);
     store_pending_out_each(me->username, name_cb, out);
     jb_put_arr(d, "friends", fr);
@@ -255,49 +310,24 @@ static void handle_friend_list(net_conn_t *c, const msg_request_t *req)
 
 /* ---------------------------------------------------------------- chat 1-1 */
 
-static void history_cb(long long msg_id, const char *from, const char *text,
-                       long long ts_ms, void *ud)
-{
-    json_builder_t *o = jb_object();
-    if (!o)
-        return;
-    jb_put_int(o, "msg_id", msg_id);
-    jb_put_str(o, "from", from);
-    jb_put_str(o, "text", text);
-    jb_put_int(o, "ts", ts_ms);
-    jb_add_obj(ud, o);
-}
-
 static void handle_msg_send(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char to[21];
+    store_user_t *me = auth_conn_user(c);
+    char to[STORE_USERNAME_MAX + 1];
     const char *text;
-    if (!get_user(req, "to", to) || !msg_get_str(req, "text", &text) ||
+    if (!chat_get_user(req, "to", to) || !msg_get_str(req, "text", &text) ||
         strcmp(to, me->username) == 0) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
-    if (strlen(text) > TEXT_MAX_BYTES) {           /* giới hạn tính theo byte */
-        msg_reply_error(c, req, ERR_TOO_LARGE, NULL);
+    if (!chat_check_text(c, req, text))
         return;
-    }
-    if (!msg_str_len_between(text, 1, TEXT_MAX_BYTES)) {   /* rỗng hoặc UTF-8 hỏng */
-        msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
+    store_user_t *peer = chat_friend(c, req, to);
+    if (!peer)
         return;
-    }
 
-    store_user_t *peer = store_user_find(to);
-    if (!peer) {
-        msg_reply_error(c, req, ERR_NOT_FOUND, "Không có người dùng này");
-        return;
-    }
-    if (!store_are_friends(me->username, to)) {
-        msg_reply_error(c, req, ERR_NOT_FRIENDS, NULL);
-        return;
-    }
-
-    bool delivered = peer->conn != NULL;
+    /* Kết nối đang đóng (bị đá, vừa LOGOUT) không nhận được nữa: tính là offline. */
+    bool delivered = store_user_online(peer);
     long long msg_id, ts;
     if (!store_msg_save(me->username, to, text, delivered, &msg_id, &ts)) {
         msg_reply_error(c, req, ERR_INTERNAL, NULL);
@@ -307,85 +337,159 @@ static void handle_msg_send(net_conn_t *c, const msg_request_t *req)
             delivered ? "(đã giao)" : "(lưu offline)");   /* không ghi nội dung */
 
     json_builder_t *d = jb_object();
-    if (d) {
-        jb_put_int(d, "msg_id", msg_id);
-        jb_put_int(d, "ts", ts);
-        jb_put_bool(d, "delivered", delivered);
-    }
+    jb_put_int(d, "msg_id", msg_id);
+    jb_put_int(d, "ts", ts);
+    jb_put_bool(d, "delivered", delivered);
     msg_reply_ok(c, req, d);
 
-    if (delivered) {
-        json_builder_t *e = jb_object();
-        if (e) {
-            jb_put_int(e, "msg_id", msg_id);
-            jb_put_str(e, "from", me->username);
-            jb_put_str(e, "text", text);
-            jb_put_int(e, "ts", ts);
-        }
-        push_to(peer, "EVT_MSG", e);
-    }
+    if (delivered)
+        chat_push_to(peer, "EVT_MSG", chat_msg_json(msg_id, me->username, text, ts));
 }
 
 static void handle_chat_open(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char with[21];
-    if (!get_user(req, "with", with) || strcmp(with, me->username) == 0) {
+    store_user_t *me = auth_conn_user(c);
+    char with[STORE_USERNAME_MAX + 1];
+    if (!chat_get_user(req, "with", with) || strcmp(with, me->username) == 0) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
-    if (!store_user_find(with)) {
-        msg_reply_error(c, req, ERR_NOT_FOUND, "Không có người dùng này");
+    if (!chat_friend(c, req, with))
         return;
-    }
-    if (!store_are_friends(me->username, with)) {
-        msg_reply_error(c, req, ERR_NOT_FRIENDS, NULL);
-        return;
-    }
 
-    json_builder_t *d = jb_object(), *arr = jb_array();
-    if (!d || !arr) {
-        jb_free(d);
-        jb_free(arr);
-        msg_reply_error(c, req, ERR_INTERNAL, NULL);
-        return;
-    }
     /* Chuyển sang người khác chỉ là mở lại với người mới (protocol 5.4). */
     snprintf(me->chat_with, sizeof me->chat_with, "%s", with);
-    store_msg_history(me->username, with, HISTORY_LIMIT, history_cb, arr);
+    json_builder_t *d = jb_object(), *arr = jb_array();
+    store_msg_history(me->username, with, CHAT_HISTORY_LIMIT, chat_history_cb, arr);
     jb_put_arr(d, "history", arr);
     msg_reply_ok(c, req, d);
 }
 
 static void handle_chat_close(net_conn_t *c, const msg_request_t *req)
 {
-    store_user_t *me = me_of(c);
-    char with[21];
-    if (!get_user(req, "with", with)) {
+    store_user_t *me = auth_conn_user(c);
+    char with[STORE_USERNAME_MAX + 1];
+    if (!chat_get_user(req, "with", with)) {
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
 
     if (strcmp(me->chat_with, with) == 0)
         me->chat_with[0] = '\0';
+    net_log(c, "dừng chat: %s - %s", me->username, with);
     msg_reply_ok(c, req, NULL);
 
-    /* Bên còn lại chỉ cần biết nếu họ đang mở chat với mình. */
+    /* Bên còn lại chỉ cần biết nếu họ đang mở chat với mình. Cuộc trò chuyện coi như dừng
+     * ở cả hai phía: xóa chat_with của họ để CHAT_CLOSE lặp lại không báo lần nữa và để
+     * họ không nhận EVT_PEER_DISCONNECTED về một cuộc chat đã dừng. */
     store_user_t *peer = store_user_find(with);
-    if (peer && peer->conn && strcmp(peer->chat_with, me->username) == 0) {
-        json_builder_t *d = jb_object();
-        if (d)
-            jb_put_str(d, "username", me->username);
-        push_to(peer, "EVT_CHAT_CLOSED", d);
+    if (store_user_online(peer) && strcmp(peer->chat_with, me->username) == 0) {
+        peer->chat_with[0] = '\0';
+        push_user(peer, "EVT_CHAT_CLOSED", me->username, NULL);
     }
+}
+
+/* ---------------------------------------------------------------- tin offline */
+
+#define OFFLINE_BATCH      100
+/* EVT_OFFLINE_MSGS phải vừa một khung (65536 byte). Quá mức này thì dừng batch ở tin trước đó,
+ * phần còn lại đi ở batch kế (sau OFFLINE_ACK). Chừa chỗ cho phần bọc của event. */
+#define OFFLINE_MAX_BYTES  60000
+#define OFFLINE_ITEM_FIXED 160     /* phần cố định của một tin: khóa, msg_id, group_id, ts, dấu ngoặc */
+
+struct offline_ctx {
+    json_builder_t *arr;
+    int             count;
+    long long       last;      /* msg_id lớn nhất trong batch (batch tăng dần) */
+    size_t          bytes;     /* ước lượng dung lượng JSON của batch */
+    bool            full;      /* đã dừng nhận thêm tin vào batch */
+};
+
+/* Độ dài chuỗi sau khi cJSON thoát ký tự (", \, ký tự điều khiển). */
+static size_t json_len(const char *s)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\' || *p == '\b' || *p == '\f' || *p == '\n' ||
+            *p == '\r' || *p == '\t')
+            n += 2;
+        else
+            n += *p < 0x20 ? 6 : 1;
+    }
+    return n;
+}
+
+static void offline_cb(long long msg_id, long long group_id, const char *from,
+                       const char *text, long long ts, void *ud)
+{
+    struct offline_ctx *x = ud;
+    size_t need = OFFLINE_ITEM_FIXED + json_len(from) + json_len(text);
+    /* Đã dừng thì bỏ mọi tin sau (không chen tin ngắn hơn: `last` phải là mốc liên tục). */
+    if (x->full || (x->count > 0 && x->bytes + need > OFFLINE_MAX_BYTES)) {
+        x->full = true;
+        return;
+    }
+    json_builder_t *o = chat_msg_json(msg_id, from, text, ts);
+    if (!o || !x->arr) {                 /* hết bộ nhớ: không đánh dấu đã gửi tin này */
+        jb_free(o);
+        x->full = true;
+        return;
+    }
+    jb_put_str(o, "kind", group_id ? "group" : "direct");
+    if (group_id)
+        jb_put_int(o, "group_id", group_id);
+    jb_add_obj(x->arr, o);
+    x->count++;
+    x->bytes += need;
+    x->last = msg_id;
+}
+
+void chat_send_offline(store_user_t *u, bool always)
+{
+    json_builder_t *d = jb_object(), *arr = jb_array();
+    struct offline_ctx x = { .arr = arr };
+    store_offline_each(u->username, OFFLINE_BATCH, offline_cb, &x);
+    if (x.count == 0 && !always) {
+        jb_free(d);
+        jb_free(arr);
+        return;
+    }
+    u->offline_sent = x.last;
+    jb_put_arr(d, "messages", arr);
+    if (x.count > 0)
+        net_log(u->conn, "gửi tin offline user=%s số tin=%d%s", u->username, x.count,
+                x.full ? " (còn tin, chờ batch kế)" : "");
+    chat_push_to(u, "EVT_OFFLINE_MSGS", d);
+}
+
+/* Chỉ đánh dấu đã giao tới mốc của batch đã gửi, rồi đẩy batch kế nếu còn. */
+static void handle_offline_ack(net_conn_t *c, const msg_request_t *req)
+{
+    store_user_t *me = auth_conn_user(c);
+    int64_t up_to;
+    if (!msg_get_int(req, "up_to_msg_id", &up_to) || up_to < 0) {
+        msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
+        return;
+    }
+    if (up_to > me->offline_sent)
+        up_to = me->offline_sent;
+    if (!store_offline_ack(me->username, up_to)) {
+        msg_reply_error(c, req, ERR_INTERNAL, NULL);
+        return;
+    }
+    net_log(c, "OFFLINE_ACK user=%s up_to=%lld", me->username, (long long)up_to);
+    msg_reply_ok(c, req, NULL);
+    chat_send_offline(me, false);
 }
 
 void chat_init(void)
 {
+    msg_register_handler(MSG_OFFLINE_ACK,    handle_offline_ack);
     msg_register_handler(MSG_ONLINE_LIST,    handle_online_list);
+    msg_register_handler(MSG_USER_SEARCH,    handle_user_search);
     msg_register_handler(MSG_FRIEND_REQUEST, handle_friend_request);
-    msg_register_handler(MSG_FRIEND_ACCEPT,  handle_friend_accept);
-    msg_register_handler(MSG_FRIEND_REJECT,  handle_friend_reject);
+    msg_register_handler(MSG_FRIEND_ACCEPT,  handle_friend_respond);
+    msg_register_handler(MSG_FRIEND_REJECT,  handle_friend_respond);
     msg_register_handler(MSG_FRIEND_REMOVE,  handle_friend_remove);
     msg_register_handler(MSG_FRIEND_LIST,    handle_friend_list);
     msg_register_handler(MSG_MSG_SEND,       handle_msg_send);

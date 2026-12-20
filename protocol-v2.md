@@ -1,6 +1,6 @@
 # Đặc tả giao thức ứng dụng Chat
 
-Tài liệu mô tả toàn bộ cách các thành phần của hệ thống nói chuyện với nhau: khung dữ liệu trên TCP, mã hóa đường truyền, cấu trúc message, phiên làm việc, audit log mạng, lõi mạng C ở phía client, bot và cách đo. Chức năng của hệ thống nằm ở [chuc-nang.md](chuc-nang.md).
+Tài liệu mô tả toàn bộ cách các thành phần của hệ thống nói chuyện với nhau: khung dữ liệu trên TCP, mã hóa đường truyền, cấu trúc message, phiên làm việc, log khung, lõi mạng C ở phía client. Chức năng của hệ thống nằm ở [chuc-nang.md](chuc-nang.md).
 
 ## 1. Kiến trúc
 
@@ -8,21 +8,21 @@ Tài liệu mô tả toàn bộ cách các thành phần của hệ thống nói
 React (renderer) ──IPC──> Electron main ──pipe──> netchat-core (C) ──TCP──> Server C (epoll) ──> PostgreSQL
  giao diện               chuyển tiếp,              socket, khung,           nghiệp vụ
                          không có socket           mã hóa, heartbeat,
-                                                   reconnect, audit
+                                                   reconnect, log khung
 ```
 
 | Thành phần | Ngôn ngữ | Trách nhiệm |
 |---|---|---|
 | Renderer | React/TypeScript | Giao diện và trạng thái hiển thị. Không có quyền ra mạng (CSP `connect-src 'none'`). |
-| Electron main | JavaScript | Khởi chạy `netchat-core`, chuyển tiếp IPC ↔ pipe, ghép `id` của request với `Promise`. Không mở socket. |
-| **netchat-core** | **C** | `connect`, đọc/ghi socket, ghép/tách khung, `seq`/`ack`, mã hóa, `HELLO`, `PING`, kết nối lại + `RESUME`, đếm thống kê, audit log phía client. |
-| **Server C** | **C** | `epoll` một thread, khung, giải mã, nghiệp vụ, phiên, định tuyến tin, rate limit, ghi DB, audit log phía server. |
+| Electron main | JavaScript | Khởi chạy `netchat-core` (trên Windows qua `wsl.exe`), chuyển tiếp IPC ↔ pipe, ghép `id` của request với `Promise`, đệm các `EVT_*` tới trước khi giao diện kịp đăng ký nghe. Không mở socket. |
+| **netchat-core** | **C** | `connect`, đọc/ghi socket, ghép/tách khung, `seq`/`ack`, mã hóa, `HELLO`, `PING`, kết nối lại + `RESUME`, log khung phía client. |
+| **Server C** | **C** | `epoll` một thread, khung, giải mã, nghiệp vụ, phiên, định tuyến tin, rate limit, ghi DB, log khung phía server. |
 | PostgreSQL | SQL | Lưu user, bạn bè, nhóm, tin nhắn, trạng thái giao. Chạy trong Docker. |
-| Bot, bộ tạo tải | Python, C | Nhiều tài khoản tự động để demo và đo (mục 12). |
 
 - Đường dữ liệu giữa client và server chỉ có **TCP thuần** tại cổng mặc định `9000`. Không có HTTP, không có WebSocket.
 - Kiểm tra được: `grep -rE "node:net|fetch\(|WebSocket|XMLHttpRequest" client/src client/electron` không có kết quả.
 - Server chạy trong WSL (Linux, vì dùng `epoll`); PostgreSQL chạy bằng Docker (`docker compose up -d db`, cổng 5432).
+- `netchat-core` cũng là chương trình Linux, build và chạy trong WSL; Electron (Windows) khởi chạy nó bằng `wsl.exe --exec` và dùng stdin/stdout của `wsl.exe` làm pipe nhị phân (mục 10.5). Lõi kết nối `127.0.0.1:9000`, cùng máy với server.
 
 ---
 
@@ -75,7 +75,7 @@ Có 3 loại message, phân biệt bằng trường `type`.
 | Trường | Bắt buộc | Mô tả |
 |---|---|---|
 | `type` | có | Tên lệnh, IN HOA (mục 5). |
-| `id` | có | Chuỗi duy nhất trong một kết nối. Giao diện dùng tiền tố `c-` (`c-1`, `c-2`...), `netchat-core` dùng `k-` cho message do nó tự gửi (`HELLO`, `PING`, `RESUME`). Server trả lại nguyên trong response. |
+| `id` | có | Chuỗi duy nhất trong một kết nối. Giao diện dùng tiền tố `c-` (`c-1`, `c-2`...), `netchat-core` dùng `k-` cho message do nó tự gửi (`HELLO`, `PING`, `RESUME`). Server trả lại nguyên trong response. Riêng `PING` được bỏ `id` (khi đó `PONG` cũng không có `id`). |
 | `data` | tùy lệnh | Đối tượng tham số. |
 
 ### 3.2 Response (server → client, trả lời một request)
@@ -117,7 +117,7 @@ CONNECTED ──LOGIN/RESUME ok──> AUTHENTICATED ──LOGOUT / đóng / tim
     └── 30 s không đăng nhập ──> CLOSED
 ```
 
-- Ngay sau khi kết nối, kết nối ở trạng thái `CONNECTED`. Chỉ được gửi `HELLO`, `REGISTER`, `LOGIN`, `RESUME`, `PING` (và các message `dev` ở mục 5.8 khi bật). Lệnh khác trả `ERR_NOT_AUTHENTICATED` (code 2).
+- Ngay sau khi kết nối, kết nối ở trạng thái `CONNECTED`. Chỉ được gửi `HELLO`, `REGISTER`, `LOGIN`, `RESUME`, `PING`. Lệnh khác trả `ERR_NOT_AUTHENTICATED` (code 2). Ngược lại, kết nối đã `AUTHENTICATED` mà gửi `REGISTER`/`LOGIN`/`RESUME` thì nhận `ERR_BAD_REQUEST`.
 - Kết nối chưa xác thực quá **30 giây** bị server đóng.
 
 ### 4.2 HELLO: thương lượng mã hóa và nhịp heartbeat
@@ -131,10 +131,10 @@ S→C {"type":"HELLO_RES","id":"k-1","ok":true,"data":{"proto":1,"enc":"caesar",
 |---|---|
 | `enc` (request) | Danh sách thuật toán mã hóa client hỗ trợ: `"caesar"`. Rỗng hoặc vắng là không mã hóa. |
 | `enc` (response) | Thuật toán server chọn: `"caesar"` hoặc `"none"`. |
-| `ping_ms` | Chu kỳ `PING` đề nghị (500–60000, mặc định 20000). Server chọn giá trị cuối. Audit bật thì client đề nghị 1000. |
+| `ping_ms` | Chu kỳ `PING` đề nghị (500–60000, mặc định 20000). Server chọn giá trị cuối. |
 | `conn_id` | Số định danh kết nối ở server; dùng để ghép log hai phía (mục 9.6). |
 
-- `HELLO` là tùy chọn. Kết nối không gửi `HELLO` chạy ở chế độ `enc = none`, `ping_ms = 20000`.
+- `HELLO` là tùy chọn và chỉ gửi **một lần** (lần hai trả `ERR_BAD_REQUEST`). Kết nối không gửi `HELLO` chạy ở chế độ `enc = none`, `ping_ms = 20000`.
 - `HELLO` và `HELLO_RES` luôn ở dạng rõ. Client **gửi `HELLO` một mình và chờ `HELLO_RES`**; từ khung kế tiếp, mỗi chiều mã hóa payload theo `enc` đã chọn. (Nếu client gửi thêm khung trước khi nhận `HELLO_RES`, server không biết khung đó rõ hay đã mã hóa.)
 
 ### 4.3 Token và khôi phục phiên
@@ -142,6 +142,7 @@ S→C {"type":"HELLO_RES","id":"k-1","ok":true,"data":{"proto":1,"enc":"caesar",
 - `LOGIN` thành công trả về `token` (chuỗi ngẫu nhiên 32 byte hex), gắn với `username`.
 - Khi mất kết nối đột ngột, phiên được **giữ 60 giây**. Trong thời gian đó client mở kết nối mới, gửi `HELLO` rồi `RESUME` với `token` để vào lại mà không cần mật khẩu.
 - `LOGOUT` hoặc hết 60 giây thì token bị hủy.
+- Cài đặt: token có hạn **1 ngày** khi kết nối còn mở (mỗi `RESUME` thành công gia hạn lại 1 ngày); khi kết nối đóng, hạn bị rút còn 60 giây. Kết nối mở liên tục quá 1 ngày rồi rớt thì token đã hết hạn nên `RESUME` thất bại.
 - Trạng thái online/offline của user tính theo **kết nối đang mở**, không tính theo thời gian giữ phiên.
 - Mỗi kết nối TCP mới có không gian `seq`/`ack` riêng, bắt đầu lại từ 1.
 
@@ -152,9 +153,9 @@ Mỗi tài khoản chỉ có **một kết nối** hoạt động. Khi đăng nh
 ### 4.5 Heartbeat và timeout
 
 - Mỗi bên có thể gửi `PING`; bên kia trả `PONG` ngay (giữ nguyên `id`).
-- Chu kỳ `PING` là `ping_ms` đã thương lượng ở `HELLO`. Khi **audit bật**, cả hai bên gửi `PING` theo chu kỳ này (để phát hiện khung mất ở cuối luồng, mục 9.3). Khi audit tắt, client gửi `PING` mỗi 20 giây lúc rảnh.
+- Chu kỳ `PING` là `ping_ms` đã thương lượng ở `HELLO`; client gửi `PING` theo chu kỳ này lúc rảnh để server không đóng kết nối vì im lặng.
 - Server đóng kết nối nếu **60 giây** không nhận được byte nào từ client.
-- Khi server đóng một kết nối đã xác thực, server đẩy `EVT_USER_OFFLINE` cho các bạn bè đang online và `EVT_PEER_DISCONNECTED` cho những người đang mở chat 1-1 với user đó.
+- Khi server đóng một kết nối đã xác thực, server đẩy `EVT_USER_OFFLINE` cho các bạn bè đang online và `EVT_PEER_DISCONNECTED` cho những bạn bè đang mở chat 1-1 với user đó (chưa `CHAT_CLOSE`).
 
 ### 4.6 Kết nối lại phía client
 
@@ -163,7 +164,23 @@ Mỗi tài khoản chỉ có **một kết nối** hoạt động. Khi đăng nh
 1. Báo `STATUS reconnecting` lên giao diện.
 2. Thử lại theo **backoff mũ có jitter**: 0.5 s, 1 s, 2 s... tối đa 5 s, cộng ngẫu nhiên ±20 %.
 3. Kết nối được thì gửi `HELLO`, rồi `RESUME` với `token` đã được main đưa cho lõi (`set_session`). Lõi dựng `RESUME` bằng `snprintf` (token là hex nên không cần escape).
-4. Thành công báo `restored`, sau đó `open`. Quá 60 giây hoặc nhận `ERR_TOKEN_INVALID` thì báo `closed` để giao diện về màn đăng nhập.
+4. Thành công báo `restored`, sau đó `open`. Không khôi phục được thì báo `closed` kèm `reason` (bảng dưới) để giao diện về màn đăng nhập.
+
+| `STATUS` | `reason` | Ý nghĩa | Lõi nối lại? |
+|---|---|---|---|
+| `connecting` | — | đang mở kết nối + `HELLO` | — |
+| `open` | — | kết nối sẵn sàng | — |
+| `reconnecting` | — | mất kết nối, đang thử lại | có, tối đa 60 s |
+| `restored` | — | `RESUME` thành công (ngay sau đó là `open`) | — |
+| `closed` | `client_closed` | giao diện yêu cầu đóng (lệnh `close`) | không |
+| `closed` | `connect_failed` / `hello_failed` | lần kết nối đầu không được (server chưa chạy...) | không |
+| `closed` | `connection_lost` | mất kết nối khi chưa có `token` (chưa đăng nhập) | không |
+| `closed` | `token_invalid` | `RESUME` bị `ERR_TOKEN_INVALID` (1003) | không |
+| `closed` | `resume_timeout` | quá 60 s không khôi phục được | không |
+| `closed` | `kicked` | nhận `EVT_KICKED` `login_elsewhere`: lõi chuyển event lên main rồi đóng, **không** thử lại để khỏi giành lại tài khoản | không |
+| `closed` | `logout` | `LOGOUT_RES` ok rồi server đóng | không |
+
+`EVT_KICKED` với `timeout` hoặc `server_shutdown` thì lõi vẫn thử lại như mất kết nối thường. Main thêm hai lý do khi chính lõi không chạy được: `core_missing` (thiếu `wsl.exe` hoặc file lõi) và `core_exit` (lõi thoát bất ngờ).
 
 Token chỉ nằm trong bộ nhớ của main và lõi. Tải lại renderer không làm đứt kết nối TCP.
 
@@ -171,7 +188,7 @@ Token chỉ nằm trong bộ nhớ của main và lõi. Tải lại renderer kh�
 
 ## 5. Danh sách message
 
-Ký hiệu: **C→S** request của client, **S→C** response hoặc event. Mọi request đều có response `<TYPE>_RES` với `ok`/`error`; các bảng chỉ liệt kê `data` của request và `data` khi thành công.
+Ký hiệu: **C→S** request của client, **S→C** response hoặc event. Mọi request đều có response `<TYPE>_RES` với `ok`/`error`; các bảng chỉ liệt kê `data` của request và `data` khi thành công. Chỗ ghi `{}` nghĩa là không có gì trả về: server **bỏ hẳn** trường `data` (mục 3.2), client không được giả định `data` luôn có.
 
 ### 5.1 Tài khoản
 
@@ -184,6 +201,8 @@ Ký hiệu: **C→S** request của client, **S→C** response hoặc event. M�
 | `CHANGE_PASSWORD` | có | `old_password`, `new_password` | `{}` |
 | `UPDATE_PROFILE` | có | `display_name` | `display_name` |
 
+`CHANGE_PASSWORD`: sai `old_password` thì `ERR_WRONG_PASSWORD` (1002); `new_password` ngoài 6–64 ký tự thì `ERR_BAD_REQUEST`. `UPDATE_PROFILE`: `display_name` 1–30 ký tự; bạn bè thấy tên mới ở lần `FRIEND_LIST` kế tiếp (không có event).
+
 Mật khẩu nằm trong payload nên đi trên dây ở dạng đã mã hóa (mục 8). Server **băm SHA-256 + salt ngẫu nhiên theo từng user** trước khi lưu, không bao giờ lưu mật khẩu thô.
 
 ### 5.2 Hiện diện (presence)
@@ -191,6 +210,9 @@ Mật khẩu nằm trong payload nên đi trên dây ở dạng đã mã hóa (m
 | Type | `data` request | `data` response (ok) |
 |---|---|---|
 | `ONLINE_LIST` | — | `users`: mảng `{ "username", "display_name" }` của mọi user đang online |
+| `USER_SEARCH` | `query` (chuỗi 0–30 ký tự, mặc định rỗng), `limit` (1–50, mặc định 20), `offset` (≥ 0, mặc định 0); cả ba tùy chọn | `users`: mảng `{ "username", "display_name", "online", "relation" }`; `total`: số user khớp (không tính phân trang) |
+
+`USER_SEARCH` tìm trong **mọi user đã đăng ký**, kể cả đang offline (khác `ONLINE_LIST`, vốn chỉ dựng từ bảng kết nối trong bộ nhớ). Khớp khi `username` hoặc `display_name` chứa `query`, không phân biệt hoa thường (`query` rỗng = khớp hết); `%`, `_`, `\` trong `query` chỉ là ký tự thường. Không bao giờ trả chính người gọi. `relation` là quan hệ của người gọi với user đó: `none`, `friend`, `pending_out` (người gọi đã mời, chờ trả lời), `pending_in` (user đó đã mời người gọi). Thứ tự: `username` trùng hẳn `query`, rồi `username` bắt đầu bằng `query`, rồi theo `username` tăng dần (so theo mã ký tự). `offset` vượt quá `total` thì `users` rỗng nhưng `total` vẫn đúng. `query` không phải chuỗi hoặc quá 30 ký tự, `limit` hoặc `offset` sai kiểu / ngoài khoảng thì `ERR_BAD_REQUEST`. Không ghi dòng log hoạt động (mục 9.6).
 
 | Event | Khi nào | `data` |
 |---|---|---|
@@ -214,11 +236,11 @@ Mật khẩu nằm trong payload nên đi trên dây ở dạng đã mã hóa (m
 | `EVT_FRIEND_REJECTED` | người đã mời | `username` |
 | `EVT_FRIEND_REMOVED` | người bị hủy kết bạn | `username` |
 
-Quy tắc: không tự kết bạn với chính mình (`ERR_BAD_REQUEST`); đã là bạn thì `ERR_ALREADY_EXISTS` (6); lời mời gửi lúc người kia offline vẫn được lưu và hiện trong `pending_in` khi họ đăng nhập.
+Quy tắc: không tự kết bạn với chính mình (`ERR_BAD_REQUEST`); đã là bạn hoặc đã có lời mời đang chờ (kể cả chiều ngược lại) thì `ERR_ALREADY_EXISTS` (6); lời mời gửi lúc người kia offline vẫn được lưu và hiện trong `pending_in` khi họ đăng nhập. `FRIEND_REJECT` đánh dấu lời mời là đã từ chối (không còn trong `pending_in`/`pending_out`); sau đó mời lại được. `EVT_FRIEND_ACCEPTED` không kèm trạng thái online, nên client lấy trạng thái bạn mới bằng `FRIEND_LIST`.
 
 ### 5.4 Chat 1-1
 
-Chỉ được nhắn cho **bạn bè**; người lạ trả `ERR_NOT_FRIENDS` (4).
+Chỉ được nhắn cho **bạn bè**; người lạ trả `ERR_NOT_FRIENDS` (4). Thứ tự kiểm tra của `MSG_SEND`: nhắn cho chính mình hoặc thiếu/sai kiểu `text` (`ERR_BAD_REQUEST`) → `text` quá 4000 byte (`ERR_TOO_LARGE`) → `text` rỗng hoặc UTF-8 sai (`ERR_BAD_REQUEST`) → người nhận không tồn tại (`ERR_NOT_FOUND`) → không phải bạn (`ERR_NOT_FRIENDS`). `CHAT_OPEN` kiểm tra tương tự (chính mình `ERR_BAD_REQUEST`, không tồn tại `ERR_NOT_FOUND`, không phải bạn `ERR_NOT_FRIENDS`).
 
 | Type | `data` request | `data` response (ok) |
 |---|---|---|
@@ -226,7 +248,7 @@ Chỉ được nhắn cho **bạn bè**; người lạ trả `ERR_NOT_FRIENDS` (
 | `CHAT_OPEN` | `with` (username) | `history`: tối đa 50 tin gần nhất `{ "msg_id","from","text","ts" }`, tăng dần theo thời gian |
 | `CHAT_CLOSE` | `with` | `{}` |
 
-`CHAT_OPEN` dùng khi người dùng chuyển sang một cuộc trò chuyện khác; `CHAT_CLOSE` là yêu cầu **dừng cuộc trò chuyện**.
+`CHAT_OPEN` dùng khi người dùng chuyển sang một cuộc trò chuyện khác; `CHAT_CLOSE` là yêu cầu **dừng cuộc trò chuyện** và luôn trả `ok` (không kiểm tra `with` có phải bạn không). Nếu bên kia đang mở chat với mình thì họ nhận `EVT_CHAT_CLOSED` và cuộc trò chuyện coi như dừng ở **cả hai phía** (server xóa trạng thái "đang chat" của họ): `CHAT_CLOSE` lặp lại không báo lại, và sau đó một bên rớt mạng thì bên kia không nhận `EVT_PEER_DISCONNECTED`. Bên kia không mở chat với mình thì không có event nào.
 
 | Event | Gửi cho | `data` |
 |---|---|---|
@@ -251,7 +273,24 @@ Chỉ **thành viên** mới gửi tin/xem được nhóm; không phải thành 
 | `GROUP_MSG_SEND` | thành viên | `group_id`, `text` | `msg_id`, `ts` |
 | `GROUP_HISTORY` | thành viên | `group_id` | `history`: tối đa 50 tin gần nhất `{ "msg_id","from","text","ts" }` |
 
-Nếu `owner` rời nhóm thì quyền owner chuyển cho thành viên vào nhóm sớm nhất; nhóm hết người thì bị xóa.
+Nếu `owner` rời nhóm thì quyền owner chuyển cho thành viên vào nhóm sớm nhất; nhóm hết người thì bị xóa. Chuyển owner **không** có event; client thấy owner mới ở `GROUP_LIST` kế tiếp.
+
+Mã lỗi cụ thể của từng lệnh:
+
+| Lệnh | Điều kiện | Lỗi |
+|---|---|---|
+| mọi lệnh cần là thành viên | nhóm không tồn tại, hoặc người gọi chưa vào / đã bị đuổi / mới được mời | `ERR_NOT_MEMBER` |
+| `GROUP_INVITE` | `username` không tồn tại | `ERR_NOT_FOUND` |
+| `GROUP_INVITE` | `username` không phải bạn của người mời | `ERR_NOT_FRIENDS` |
+| `GROUP_INVITE` | nhóm đã đủ 100 người (tính cả người đang được mời); kiểm tra trước điều kiện dưới | `ERR_TOO_LARGE` |
+| `GROUP_INVITE` | đã là thành viên hoặc đã được mời | `ERR_ALREADY_EXISTS` |
+| `GROUP_ACCEPT`, `GROUP_DECLINE` | không có lời mời vào nhóm này | `ERR_NOT_FOUND` |
+| `GROUP_KICK` | không phải owner | `ERR_PERMISSION` |
+| `GROUP_KICK` | `username` là chính mình (owner dùng `GROUP_LEAVE`) | `ERR_BAD_REQUEST` |
+| `GROUP_KICK` | `username` không phải thành viên đang hoạt động | `ERR_NOT_FOUND` |
+| `GROUP_MSG_SEND` | `text` quá 4000 byte / rỗng (chỉ xét sau khi đã qua kiểm tra thành viên) | `ERR_TOO_LARGE` / `ERR_BAD_REQUEST` |
+
+`GROUP_DECLINE` không có event cho người mời. Người bị mời lại sau khi từ chối được mời bình thường.
 
 | Event | Gửi cho | `data` |
 |---|---|---|
@@ -273,14 +312,15 @@ Nếu `owner` rời nhóm thì quyền owner chuyển cho thành viên vào nhó
 ] } }
 ```
 
-- Mỗi batch tối đa 100 tin, sắp theo `msg_id` tăng dần.
+- Mỗi batch tối đa 100 tin, sắp theo `msg_id` tăng dần, và tổng JSON không quá khoảng 60000 byte để vừa một khung (mục 7). Tin dài khiến batch ngắn hơn 100 tin; phần còn lại nằm ở batch kế (đẩy sau `OFFLINE_ACK`), thứ tự và mốc `msg_id` vẫn liên tục.
 - Client xử lý xong thì gửi `OFFLINE_ACK`:
 
 | Type | `data` request | `data` response (ok) |
 |---|---|---|
 | `OFFLINE_ACK` | `up_to_msg_id` (số lớn nhất client đã nhận trong batch) | `{}` |
 
-- Server đánh dấu đã giao các tin **của riêng người này** có `msg_id` ≤ mốc trong batch vừa gửi, rồi đẩy batch kế nếu còn.
+- Server đánh dấu đã giao các tin **của riêng người này** có `msg_id` ≤ mốc trong batch vừa gửi (`up_to_msg_id` lớn hơn msg_id cuối của batch thì bị cắt về msg_id đó; số âm là `ERR_BAD_REQUEST`), rồi đẩy tiếp batch kế **chỉ khi còn tin** (batch ngay sau `LOGIN`/`RESUME` luôn được đẩy, kể cả rỗng).
+- Tin nhóm chỉ được đẩy cho người còn là thành viên của nhóm lúc đó. Tin gửi khi kết nối của người nhận đang đóng dở (vừa bị đá, vừa `LOGOUT`) được tính là offline (`delivered: false`).
 - Client rớt trước khi gửi ACK thì tin vẫn chưa giao và được gửi lại ở lần đăng nhập sau (giao ít nhất một lần; client khử trùng theo `msg_id`).
 
 ### 5.7 Hệ thống
@@ -290,17 +330,7 @@ Nếu `owner` rời nhóm thì quyền owner chuyển cho thành viên vào nhó
 | `HELLO` | C→S | Mục 4.2 |
 | `PING` | C→S hoặc S→C | `data` không bắt buộc |
 | `PONG` | phản hồi của `PING` | giữ nguyên `id` |
-| `EVT_KICKED` | S→C | `data.reason`: `login_elsewhere` \| `timeout` \| `server_shutdown` \| `protocol_error` |
-
-### 5.8 Message dev (chỉ khi server chạy với `NETCHAT_DEV=1`)
-
-Không bật `NETCHAT_DEV` thì các type này trả `ERR_BAD_REQUEST` như type lạ.
-
-| Type | Cần đăng nhập | `data` request | `data` response (ok) |
-|---|---|---|---|
-| `ECHO` | không | tùy ý | nguyên `data` đã gửi. Dùng để đo riêng đường mạng. |
-| `STATS` | không | — | bộ đếm của server (mục 11.3) |
-| `FAULT` | không | `drop_percent` (0–100) | `{}`. Từ lúc này server bỏ ngẫu nhiên tỷ lệ đó các khung gửi **cho kết nối này** (mục 9.5). |
+| `EVT_KICKED` | S→C | `data.reason`: `login_elsewhere` \| `timeout` \| `server_shutdown`. Lỗi khung thì server gửi `ERROR_RES` (`ERR_PROTOCOL`) rồi đóng, không dùng `EVT_KICKED`. |
 
 ---
 
@@ -331,9 +361,10 @@ Mã **1–99** là lỗi chung, mã **1000+** là lỗi riêng của nhóm tài 
 
 | Mục | Giá trị |
 |---|---|
-| Kích thước payload tối đa | 65536 byte |
+| Kích thước payload tối đa | 65536 byte (mọi request, response và event; server không chia nhỏ một message qua nhiều khung) |
 | Header khung | 12 byte |
 | `text` tối đa | 4000 byte |
+| Tệp / ảnh | không hỗ trợ; hệ thống chỉ chuyển văn bản |
 | Thời gian chờ đăng nhập | 30 giây |
 | Thời gian không hoạt động tối đa | 60 giây |
 | Thời gian giữ phiên sau khi rớt | 60 giây |
@@ -342,6 +373,9 @@ Mã **1–99** là lỗi chung, mã **1000+** là lỗi riêng của nhóm tài 
 | Request đang chờ trả lời mỗi kết nối | 64 (giao diện xếp hàng phần vượt) |
 | Số thành viên tối đa một nhóm | 100 |
 | Số tin trong `history` | 50 |
+| Số tin trong một batch `EVT_OFFLINE_MSGS` | 100, và tổng JSON ≤ khoảng 60000 byte (server tự cắt, mục 5.6) |
+
+Hệ quả của giới hạn 65536 byte: phản hồi `CHAT_OPEN` / `GROUP_HISTORY` chứa 50 tin; nếu các tin đó dài tới mức JSON vượt 65536 byte (ví dụ 50 tin gần 4000 byte) thì server **không gửi được** phản hồi này (`net_send` trả lỗi, không có dòng log) và request không nhận được `_RES`. Giới hạn này được chấp nhận vì tin nhắn thông thường ngắn; nếu cần thì client đặt thời gian chờ cho request. `EVT_OFFLINE_MSGS` đã được server cắt theo dung lượng nên không gặp tình trạng này.
 
 ---
 
@@ -367,136 +401,129 @@ void cipher_decode(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] =
 
 ---
 
-## 9. Audit log mạng
+## 9. Log khung (đối chiếu client – server)
 
-Audit log ghi **mọi thứ quan sát được ở tầng mạng**, cả ở server lẫn client, theo cùng một định dạng, để thấy ngay lúc một khung hay một đoạn TCP bị mất. Đây là nhật ký hoạt động của hệ thống ở tầng mạng: kết nối, khung, thứ tự và đường truyền.
+Mục đích: biết **khung nào đã gửi mà bên kia không nhận được**. Hai bên ghi log cùng một định dạng; so hai file với nhau (`tools/audit/merge.py`) là thấy khung mất. Không cần mô phỏng mất gói hay đọc thông số kernel: chỉ dùng `seq`/`ack` đã có trong khung (mục 2).
 
-### 9.1 Mất gói xảy ra ở đâu và được ghi bằng gì
+### 9.1 Khung "mất" xảy ra ở đâu
 
-| Tầng | "Mất" nghĩa là gì | Ai thấy | Sự kiện audit |
-|---|---|---|---|
-| Segment TCP trên đường truyền | Kernel phát hiện mất và **truyền lại**; dữ liệu vẫn đến đủ, đúng thứ tự, chỉ chậm hơn | Kernel của người gửi | `TCP_RETRANS` |
-| Khung trong một kết nối | Một khung được gửi mà không tới (do tầng ứng dụng bỏ, lỗi, hoặc `FAULT`): người nhận thấy `seq` nhảy cóc | Người nhận, ngay khi khung kế tiếp tới | `GAP` |
-| Khung ở **cuối luồng** (không có khung nào sau nó) | Không có khung kế để lộ chỗ nhảy cóc; `ack` trong `PONG` thấp hơn `seq` của `PING` đã gửi | Người gửi, khi `PONG` về | `UNACKED`, `NO_PONG` |
-| Khung đang bay khi kết nối đứt | Dữ liệu còn trong buffer chưa tới nơi hoặc chưa được ack bị mất cùng kết nối | Cả hai bên sau khi đóng | `CONN_CLOSE` (kèm khoảng `seq` nghi mất), `REQ_ABORTED`, `LOST_ON_CLOSE` |
-| Hàng đợi gửi vượt 1 MB | Server đóng kết nối client đọc chậm; khung chưa gửi bị bỏ | Server | `QUEUE_HIGH`, `QUEUE_FULL`, `LOST_ON_CLOSE` |
-| Request không có response | Request đã gửi nhưng không nhận trả lời trong thời hạn | Client | `REQ_TIMEOUT` |
+Trong một kết nối TCP, dữ liệu đến đủ và đúng thứ tự. Khung chỉ mất khi nó bị bỏ **trước khi tới socket** hoặc **kết nối đứt khi khung còn đang bay**:
 
-Trong điều kiện TCP bình thường, trong **một kết nối** dữ liệu không bao giờ nhảy cóc: mất gói mạng chỉ hiện ra qua `TCP_RETRANS` và độ trễ tăng. `GAP` và `UNACKED` xuất hiện khi có khung bị bỏ trước khi tới socket (lỗi, hàng đợi, hoặc cố ý bằng `FAULT`, mục 9.5).
+| Tình huống | Ai thấy | Dòng log |
+|---|---|---|
+| Khung được gửi mà không tới (ứng dụng bỏ, lỗi) | Bên nhận, ngay khi khung kế tiếp tới: `seq` nhảy cóc | `GAP` |
+| Khung ở **cuối luồng** (không có khung nào sau nó) | Chỉ lộ khi so hai file: có `TX` mà bên kia không có `RX` | `merge.py` in `LOST` |
+| Khung bị nhận lại | Bên nhận | `DUP` (bỏ khung) |
+| Gửi vào kết nối đã/đang đóng, khung bị bỏ | Bên gửi | `DROP` |
+| Hàng đợi gửi vượt 1 MB, server đóng kết nối | Server | `QUEUE_FULL` |
+| Kết nối đóng khi còn khung chưa gửi hoặc chưa tới | Cả hai bên | `CLOSE` (kèm `tx_seq`, `rx_seq`, `unsent_bytes`) |
 
 ### 9.2 Định dạng một dòng
 
 ```
-<thời gian> AUDIT <bên> <định danh> ev=<SỰ_KIỆN> [khóa=giá_trị ...] [!!]
+<YYYY-MM-DD HH:MM:SS.mmm> conn=<n> <nội dung> [!!]
 ```
 
-| Phần | Ý nghĩa |
-|---|---|
-| thời gian | `YYYY-MM-DD HH:MM:SS.uuuuuu` (đồng hồ hệ thống, micro giây) |
-| bên | `S` = server, `C` = netchat-core |
-| định danh | server: `conn=17 user=an` (user vắng nếu chưa đăng nhập); client: `who=an` (tên profile hoặc username) |
-| `!!` | dấu cuối dòng cho sự kiện **bất thường** (`GAP`, `UNACKED`, `TCP_RETRANS`, `FAULT_DROP`, `REQ_TIMEOUT`...) để lọc bằng `grep '!!$'` |
+- `conn` luôn là `conn_id` do **server** cấp (mục 4.2). Client lấy từ `HELLO_RES` nên ghép được hai file theo `(conn, seq)`. Server in `conn=-` cho dòng không thuộc kết nối nào.
+- `!!` ở cuối dòng là sự kiện bất thường, lọc bằng `grep '!!$'`.
+- Cùng một file còn có các dòng hoạt động thường (kết nối mới, đăng nhập, kết bạn, dừng chat, tạo nhóm, gửi tin, gửi tin offline...). Nội dung tin nhắn không bao giờ được ghi.
 
-Mỗi dòng ghi ra **file** và, khi `NETCHAT_AUDIT_STDERR=1`, ra **stderr** để xem trực tiếp trong terminal.
+### 9.3 Các dòng
 
-### 9.3 Cơ chế phát hiện
+| Dòng | Khi nào | Bên |
+|---|---|---|
+| `TX seq=5 ack=4 len=89 type=EVT_MSG` | khung vừa được đưa vào hàng đợi gửi (đã có `seq`) | S, C |
+| `RX seq=5 ack=4 len=89 type=MSG_SEND` | nhận đủ một khung (đã giải mã để đọc `type`) | S, C |
+| `GAP expected=42 got=43 missing=1 !!` | `seq` nhận được lớn hơn `rx_last + 1`; khung vẫn được xử lý | S, C |
+| `DUP seq=42 (đã nhận tới 45), bỏ khung !!` | `seq` nhỏ hơn hoặc bằng `rx_last`; bỏ khung | S, C |
+| `DROP seq=0 ack=0 len=89 type=EVT_MSG !!` | muốn gửi vào kết nối đang đóng; khung không có `seq` | S, C |
+| `QUEUE_FULL pending=... limit=... !!` | hàng đợi gửi vượt 1 MB, đóng kết nối | S |
+| `CLOSE tx_seq=130 rx_seq=95 unsent_bytes=178 !!` | tổng kết khi đóng; `!!` nếu còn byte chưa gửi | S, C |
 
-**`seq` liên tục.** Mỗi bên giữ `rx_last` (seq khung cuối nhận được). Khi nhận khung có `seq = s`:
+Quy tắc bên nhận (`rx_last` là `seq` khung cuối nhận được):
 
 | Điều kiện | Việc làm |
 |---|---|
 | `s == rx_last + 1` | Bình thường. |
-| `s > rx_last + 1` | Ghi `GAP expected=<rx_last+1> got=<s> missing=<s-rx_last-1>`; vẫn xử lý khung; đặt `rx_last = s`. |
-| `s ≤ rx_last` | Ghi `DUP seq=<s>`; bỏ khung. |
+| `s > rx_last + 1` | Ghi `GAP`; vẫn xử lý khung; đặt `rx_last = s`. |
+| `s ≤ rx_last` | Ghi `DUP`; bỏ khung. |
 
-**`ack` và `PING`/`PONG`.** Khi bên A gửi `PING` với `seq = P`, bên B nhận được `PING` thì cũng đã nhận mọi khung trước đó; `PONG` của B mang `ack ≥ P`. Khi `PONG` về, A kiểm tra: nếu `ack < P` thì ghi `UNACKED from=<ack+1> to=<P>` (các khung đó chưa tới B). Nếu quá `3 × ping_ms` mà không có `PONG` thì ghi `NO_PONG ping_seq=<P>`. Cơ chế này bắt được khung mất ở **cuối luồng**.
+`type` lấy từ payload rõ nếu nó mở đầu bằng `{"type":"...`; không thì ghi `-`. Dòng `TX` ghi **trước** khi mã hóa, dòng `RX` ghi **sau** khi giải mã.
 
-**`TCP_INFO`.** Cứ mỗi `NETCHAT_AUDIT_TCPINFO_MS` (mặc định 200) mỗi kết nối được đọc bộ đếm TCP của kernel (`getsockopt(TCP_INFO)` trên Linux; `WSAIoctl(SIO_TCP_INFO)` trên Windows). Nếu số segment truyền lại tăng thì ghi `TCP_RETRANS`.
+### 9.4 Cấu hình
 
-**Tổng kết khi đóng.** Mỗi bên giữ `tx_seq` (seq khung cuối đã gửi), `peer_ack` (ack lớn nhất nhận được từ bên kia), số khung còn trong hàng đợi gửi. Khi đóng, khung có `seq` trong `(peer_ack, tx_seq]` là **nghi mất**, và khung còn trong hàng đợi chưa tới socket là **chắc chắn không tới**.
+| Biến môi trường | Ý nghĩa |
+|---|---|
+| `NETCHAT_LOG` | Đường dẫn file log (nối thêm vào cuối). Server mặc định `server.log` trong thư mục chạy. Lõi client ghi file riêng: main đưa đường dẫn qua `connect.log_file` (mục 10.3), mặc định `audit.log` trong thư mục `userData` của Electron, hoặc `audit-<profile>.log` khi chạy với `--profile=<tên>` (mục 10.5). Các dòng cũng được gửi lên giao diện bằng khung `0x84 AUDIT` (thẻ "Mạng"), nên lõi không cần `log_file` để thẻ này hoạt động. |
 
-**Request.** Phía client lõi theo dõi `id` của mọi request đang chờ (đọc `id` từ JSON); response về thì xóa; quá 5 giây không trả lời thì `REQ_TIMEOUT`; kết nối đóng khi còn request chờ thì `REQ_ABORTED` cho từng cái.
+Log luôn bật, mỗi dòng ghi ra file ngay. Dòng hoạt động thường (và `GAP`, `DUP`, `QUEUE_FULL`, `CLOSE`) vẫn in thêm ra stderr; dòng `TX`/`RX`/`DROP` chỉ vào file. Mã ghi log nằm ở `common/framelog.c`, dùng chung cho server và lõi client để hai bên cùng một định dạng.
 
-### 9.4 Danh mục sự kiện
+### 9.5 Đối chiếu hai file
 
-| Sự kiện | Mức | Trường chính | Bên |
-|---|---|---|---|
-| `CONN_OPEN` | events | `peer`/`local`, `conn` | S, C |
-| `HELLO` | events | `enc`, `ping_ms`, `server_conn` | S, C |
-| `CONN_CLOSE` | events | `reason`, `tx_seq`, `rx_seq`, `peer_ack`, `suspect=<từ>-<đến>`, `unsent_frames`, `unsent_bytes`, `pending_req` | S, C |
-| `RECONNECT` | events | `attempt`, `delay_ms`, `result` | C |
-| `GAP` `!!` | events | `expected`, `got`, `missing` | S, C |
-| `DUP` `!!` | events | `seq` | S, C |
-| `UNACKED` `!!` | events | `from`, `to`, `ping_seq` | S, C |
-| `NO_PONG` `!!` | events | `ping_seq`, `waited_ms` | S, C |
-| `TCP_RETRANS` `!!` | events | `retrans_total`, `delta`, `rtt_us`, `cwnd`, `unacked` | S, C |
-| `FAULT_DROP` `!!` | events | `seq`, `len`, `type` | S, C |
-| `QUEUE_HIGH` `!!` | events | `bytes`, `limit` (khi đạt 50 %) | S |
-| `QUEUE_FULL` `!!` | events | `bytes`, `dropped_frames` | S |
-| `LOST_ON_CLOSE` `!!` | events | `first_seq`, `last_seq`, `frames`, `bytes` | S, C |
-| `FRAME_ERR` `!!` | events | `length`, `reason` | S, C |
-| `REQ_TIMEOUT` `!!` | events | `id`, `type`, `waited_ms` | C |
-| `REQ_ABORTED` `!!` | events | `id`, `type` | C |
-| `STAT` | events | `conns`, `frames_in`, `frames_out`, `bytes_in`, `bytes_out`, `retrans` (mỗi giây) | S |
-| `FRAME_TX` | frames | `seq`, `ack`, `len`, `type`, `id` | S, C |
-| `FRAME_RX` | frames | `seq`, `ack`, `len`, `type`, `id` | S, C |
-| `RTT` | frames | `rtt_us` (từ `PING`/`PONG`) | S, C |
+```
+python3 tools/audit/merge.py server.log client.log
+```
 
-### 9.5 Cấu hình và mô phỏng mất gói
+Với mỗi `conn` có ở cả hai file: khung `TX` của server không có `RX` cùng `seq` ở client thì in `LOST S->C conn=17 seq=42 type=EVT_MSG`, và ngược lại `LOST C->S`. Sau đó in mọi dòng `!!` của cả hai bên theo thời gian. Thoát với mã 1 nếu có khung mất. Hai bên chạy cùng máy nên dùng chung đồng hồ. Xóa log cũ trước mỗi lần chạy server, vì `conn_id` bắt đầu lại từ 1.
 
-| Biến môi trường | Giá trị | Ý nghĩa |
+Ví dụ khi server gửi `seq=42` mà client không nhận:
+
+```
+LOST S->C conn=17 seq=42 type=EVT_MSG
+2026-11-07 17:42:10.121 conn=17 GAP expected=42 got=43 missing=1 !!
+```
+
+Khung mất ở cuối luồng chỉ có dòng `LOST` (không có khung sau để lộ `GAP`). Khi kết nối đứt giữa chừng, so `tx_seq` của một bên với `rx_seq` của bên kia trong hai dòng `CLOSE`: chênh lệch là số khung không tới.
+
+### 9.6 Dòng hoạt động của server và thẻ "Hoạt động"
+
+Ngoài dòng khung (mục 9.3), server ghi mỗi việc nghiệp vụ một dòng bằng `net_log` (`server/src/{auth,chat,group,net}.c`), cùng file `server.log`, không bao giờ có nội dung tin. Giao diện có thẻ "Hoạt động" liệt kê **đúng việc của chính client đó**: client không có lệnh nào lấy log của server về, nên mỗi mục được **suy ra từ lưu lượng thật** (request/response, `EVT_*`, `STATUS`, dòng `HELLO` của lõi) theo một bảng duy nhất `client/src/lib/activityEvents.json`. `connId` của mục lấy từ dòng audit `conn=<n> ... HELLO` của lõi, tức đúng `conn_id` của server, nên ghép được với `server.log`. Nhánh giả lập trên trình duyệt báo lại cùng dạng lưu lượng, nên cũng đi qua đúng bảng này.
+
+| Sự kiện | Nhãn | Dòng của server (biểu thức chính quy, sau `conn=<n> `) |
 |---|---|---|
-| `NETCHAT_AUDIT` | `off` \| `events` \| `frames` | Mức ghi. `events` = mọi sự kiện trừ `FRAME_*` và `RTT`; `frames` = tất cả (mỗi khung một dòng, dành cho vài kết nối). Mặc định `events`. |
-| `NETCHAT_AUDIT_FILE` | đường dẫn | File log. Mặc định `logs/audit-server.log`, `logs/audit-<profile>.log` ở client. |
-| `NETCHAT_AUDIT_STDERR` | `1` | In thêm ra stderr. |
-| `NETCHAT_AUDIT_TCPINFO_MS` | số | Chu kỳ đọc `TCP_INFO` (mặc định 200). |
-| `NETCHAT_FAULT_DROP` | 0–100 | (cần `NETCHAT_DEV=1`) Phần trăm khung gửi ra bị bỏ ngẫu nhiên. |
-| `NETCHAT_FAULT_SEED` | số | Hạt giống để lần chạy lặp lại được. |
+| `connect` | Kết nối mới | `^kết nối mới từ ` |
+| `register` | Đăng ký | `^đăng ký user=` |
+| `register_fail` | Đăng ký thất bại | `^đăng ký thất bại` |
+| `login_ok` | Đăng nhập | `^đăng nhập user=` |
+| `login_fail` | Đăng nhập thất bại | `^đăng nhập thất bại` |
+| `resume` | Khôi phục phiên (RESUME) | `^RESUME user=` |
+| `resume_fail` | Khôi phục phiên thất bại | `^RESUME thất bại` |
+| `logout` | Đăng xuất | `^đăng xuất user=` |
+| `kicked` | Bị đá (đăng nhập nơi khác) | `^bị đá: ` |
+| `timeout` | Hết hạn / mất kết nối | `, đóng kết nối$` |
+| `disconnect` | Ngắt kết nối (giữ phiên 60 s) | `^ngắt kết nối user=` |
+| `protocol_error` | Lỗi giao thức | `^lỗi giao thức \(framing\)` |
+| `change_password` | Đổi mật khẩu | `^đổi mật khẩu user=` |
+| `change_password_fail` | Đổi mật khẩu thất bại | `^đổi mật khẩu thất bại` |
+| `update_profile` | Đổi tên hiển thị | `^đổi tên hiển thị user=` |
+| `friend_request` | Mời kết bạn | `^kết bạn: \S+ mời ` |
+| `friend_accept` | Chấp nhận kết bạn | `^kết bạn: \S+ chấp nhận lời mời của ` |
+| `friend_reject` | Từ chối kết bạn | `^kết bạn: \S+ từ chối lời mời của ` |
+| `friend_remove` | Hủy kết bạn | `^hủy kết bạn: ` |
+| `msg_send` | Gửi tin 1-1 | `^tin nhắn \S+ -> \S+ msg_id=\d+` |
+| `msg_recv` | Nhận tin 1-1 | (không có dòng riêng: client nhận `EVT_*`) |
+| `chat_close` | Dừng chat | `^dừng chat: ` |
+| `offline_deliver` | Nhận tin offline | `^gửi tin offline user=` |
+| `offline_ack` | Xác nhận tin offline | `^OFFLINE_ACK user=` |
+| `group_create` | Tạo nhóm | `^tạo nhóm group_id=` |
+| `group_invite` | Mời vào nhóm | `^mời vào nhóm group_id=` |
+| `group_join` | Vào nhóm | `^vào nhóm group_id=` |
+| `group_decline` | Từ chối lời mời nhóm | `^từ chối lời mời nhóm group_id=` |
+| `group_kick` | Đuổi khỏi nhóm | `^đuổi khỏi nhóm group_id=` |
+| `group_leave` | Rời nhóm | `^rời nhóm group_id=` |
+| `group_msg_send` | Gửi tin nhóm | `^tin nhóm group_id=\d+ \S+ msg_id=\d+` |
+| `group_msg_recv` | Nhận tin nhóm | (không có dòng riêng: client nhận `EVT_*`) |
 
-- `FAULT_DROP` hoạt động như sau: khung đã được gán `seq`, nhưng **không** được đưa vào hàng đợi gửi; bên gửi ghi `FAULT_DROP`, bên nhận thấy `GAP` ở khung kế tiếp (hoặc `UNACKED` nếu đó là khung cuối). Có thể bật lúc chạy bằng message `FAULT` (server) hoặc lệnh `{"cmd":"fault","drop_percent":10}` (lõi), không cần khởi động lại.
-- Mất gói **thật của TCP** được mô phỏng trong WSL bằng `sudo tc qdisc add dev lo root netem delay 20ms loss 1%`; audit chỉ ghi `TCP_RETRANS` và độ trễ tăng, không có `GAP`. Xóa bằng `sudo tc qdisc del dev lo root`.
-- Audit nhiều kết nối tốn CPU (mỗi kết nối một lần đọc `TCP_INFO` mỗi 200 ms và `PING` mỗi giây). Khi đo hiệu năng quy mô lớn, đặt `NETCHAT_AUDIT=off`.
+Mục nhận từ `EVT_*` có `dir = received`, việc client tự làm có `dir = sent`; chỉ `sent` có dòng tương ứng ở server. `EVT_KICKED` ánh xạ theo `reason`: `login_elsewhere` → `kicked`, `timeout` → `timeout`, `protocol_error` → `protocol_error`, `server_shutdown` → `disconnect`.
 
-### 9.6 Ghép log hai phía
-
-`HELLO_RES.conn_id` cho client biết số kết nối ở server; client ghi `server_conn=<n>` ngay sau đó. Công cụ `tools/audit/merge.py server.log client.log`:
-
-1. Trộn hai log theo thời gian (hai bên chạy cùng máy nên dùng chung đồng hồ).
-2. Ghép từng cặp theo `(server_conn, seq, chiều)`: mọi `FRAME_TX` phải có `FRAME_RX` tương ứng.
-3. In ra các khung có `TX` mà không có `RX` thành dòng `LOST dir=S→C seq=42 type=EVT_MSG`.
-
-### 9.7 Ví dụ: server bỏ một `EVT_MSG`
-
-Bật `FAULT` cho kết nối của `binh`:
-
-```
-server  2026-11-07 17:42:10.120345 AUDIT S conn=17 user=binh ev=FRAME_TX seq=41 ack=30 len=89 type=EVT_MSG
-server  2026-11-07 17:42:10.120398 AUDIT S conn=17 user=binh ev=FAULT_DROP seq=42 len=89 type=EVT_MSG !!
-server  2026-11-07 17:42:10.120401 AUDIT S conn=17 user=binh ev=FRAME_TX seq=43 ack=30 len=89 type=EVT_MSG
-client  2026-11-07 17:42:10.121002 AUDIT C who=binh ev=FRAME_RX seq=41 ack=29 len=89 type=EVT_MSG
-client  2026-11-07 17:42:10.121050 AUDIT C who=binh ev=GAP expected=42 got=43 missing=1 !!
-client  2026-11-07 17:42:10.121052 AUDIT C who=binh ev=FRAME_RX seq=43 ack=29 len=89 type=EVT_MSG
-```
-
-Hai bên cùng in dòng bất thường trong vòng vài trăm micro giây. Trường hợp khung bị bỏ là khung cuối cùng:
-
-```
-client  2026-11-07 17:42:30.500000 AUDIT C who=binh ev=FRAME_TX seq=88 ack=70 len=26 type=PING
-client  2026-11-07 17:42:30.500310 AUDIT C who=binh ev=UNACKED from=87 to=88 ping_seq=88 !!
-```
-
-Và khi mạng đứt giữa chừng:
+Đối chiếu bằng hai lệnh:
 
 ```
-server  2026-11-07 17:43:02.004100 AUDIT S conn=17 user=binh ev=CONN_CLOSE reason=recv_error tx_seq=130 rx_seq=95 peer_ack=127 suspect=128-130 unsent_frames=2 unsent_bytes=178 !!
-server  2026-11-07 17:43:02.004104 AUDIT S conn=17 user=binh ev=LOST_ON_CLOSE first_seq=129 last_seq=130 frames=2 bytes=178 !!
-client  2026-11-07 17:43:02.004500 AUDIT C who=binh ev=CONN_CLOSE reason=reset tx_seq=95 rx_seq=127 peer_ack=95 pending_req=1
-client  2026-11-07 17:43:02.004502 AUDIT C who=binh ev=REQ_ABORTED id=c-31 type=MSG_SEND !!
+python3 tools/audit/activity_check.py --static                       # bảng sự kiện còn khớp mã server (net_log) không
+python3 tools/audit/activity_check.py server.log activity.json      # activity.json: nút "Xuất" ở thẻ "Hoạt động"
 ```
 
-### 9.8 Hiển thị trong giao diện
-
-Lõi gửi mỗi dòng audit lên main bằng kind `AUDIT` (mục 10.3). Panel dev của giao diện có thẻ "Mạng", tô đậm dòng có `!!`, lọc theo sự kiện, và có nút "Mô phỏng mất 10 %" gọi lệnh `fault`.
+Lệnh thứ hai chỉ xét các `conn` có trong `activity.json`: mỗi dòng hoạt động của server trên các kết nối đó phải có đúng một mục cùng `conn` + sự kiện (+ `msg_id`), và mỗi mục `sent` phải có dòng ở server; thiếu/thừa thì thoát mã 1.
 
 ---
 
@@ -508,33 +535,137 @@ Lõi là một chương trình C độc lập, được Electron main khởi ch�
 
 - `connect` tới server (`TCP_NODELAY`, `SO_KEEPALIVE`), `HELLO`, bật mã hóa.
 - Đóng khung (gộp header + payload vào một buffer, một `send()`), lặp `send()` khi gửi thiếu; ghép khung khi nhận (dùng chính `frame_decoder` của server).
-- Gán `seq`, điền `ack`, kiểm tra `seq` của khung nhận (mục 9.3).
-- `PING` theo `ping_ms`, kết nối lại + `RESUME` (mục 4.6), theo dõi request chờ, đọc `TCP_INFO`, ghi audit, đếm thống kê.
+- Gán `seq`, điền `ack`, kiểm tra `seq` của khung nhận và ghi log khung (mục 9).
+- `PING` theo `ping_ms`, kết nối lại + `RESUME` (mục 4.6), ghi log khung (mục 9), đếm thống kê.
 - Dùng cJSON (có sẵn trong repo) để đọc `type`/`id` và `HELLO_RES`; mọi message khác được chuyển nguyên văn.
 
-Hai thread blocking: **RX** (`recv` → ghép khung → giải mã → ghi ra stdout) và **TX** (đọc stdin → mã hóa → đóng khung → `send`; cũng chạy bộ đếm giờ `PING`, `TCP_INFO`, timeout request). Một mutex bảo vệ trạng thái socket và một mutex riêng cho stdout.
+Hai thread blocking: **RX** (chờ lệnh `connect`, mở kết nối + `HELLO`; rồi `recv` → ghép khung → giải mã → ghi ra stdout; khi mất kết nối thì chính thread này nối lại + `RESUME`) và **TX** (đọc stdin → mã hóa → đóng khung → `send`; cũng chạy bộ đếm giờ `PING` bằng `poll` stdin có timeout). Một mutex bảo vệ trạng thái kết nối (TX chỉ gửi khi trạng thái là `open`, nên RX không đóng fd giữa lúc TX đang gửi) và một mutex riêng cho stdout. `PING` mặc định đề nghị 5000 ms (`NETCHAT_PING_MS` hoặc `connect.ping_ms` để đổi; server chọn giá trị cuối).
 
-### 10.2 Cấu trúc thư mục
+### 10.2 Cấu trúc mã nguồn
+
+Mỗi file một việc. File `.css` đi kèm component cùng tên (chỉ chứa style của component đó) nên không liệt kê riêng. Thư mục sinh ra khi build (`server/build*/`, `client/native/build*/`, `client/dist/`, `client/node_modules/`) cũng không liệt kê.
 
 ```
 net-chat/
-├─ chuc-nang.md · protocol-v2.md · schema.sql · docker-compose.yml
-├─ common/                     mã C dùng chung cho server, lõi client, bộ tạo tải
-│  ├─ frame.c / frame.h        khung 12 byte: decoder + encode
-│  ├─ cipher.c / cipher.h      Caesar và NETCHAT_CAESAR_KEY
-│  ├─ audit.c / audit.h        định dạng và ghi dòng audit
-│  └─ compat.h                 Winsock ↔ POSIX
-├─ server/                     Server C (net.c, msg.c, auth.c, store.c, server.c, cJSON/)
+├─ README.md                    cách chạy cả hệ thống
+├─ chuc-nang.md                 hệ thống làm gì và mỗi chức năng được thực hiện ra sao (mã F-xxx)
+├─ protocol-v2.md               tài liệu này: khung, mã hóa, message, phiên, log, lõi mạng, server
+├─ schema.sql                   schema PostgreSQL; server hiện dùng users, sessions, friend_requests, friendships,
+│                               conversations, conversation_members, messages, message_receipts
+├─ docker-compose.yml           PostgreSQL 17 (container netchat-db), tự nạp schema.sql lần đầu
+├─ docs/bao-cao.html            báo cáo tiến độ
+│
+├─ common/                      mã C dùng chung cho server và lõi client (hai bên luôn khớp nhau)
+│  ├─ frame.c / frame.h         khung 12 byte [length][seq][ack]: frame_encode, frame_decoder (ghép khung từ luồng TCP)
+│  ├─ cipher.c / cipher.h       mã hóa Caesar (khóa mặc định hoặc NETCHAT_CAESAR_KEY), mã/giải mã tại chỗ
+│  └─ framelog.c / framelog.h   ghi log khung ra file (mục 9); framelog_set_sink cho lõi đẩy dòng log lên giao diện
+│
+├─ server/                      Server C (Linux/WSL): `make` → build/netchat-server
+│  ├─ Makefile                  build, `make test` (unit + tích hợp), `make asan`
+│  ├─ include/
+│  │  ├─ net.h                  API tầng mạng: net_server_create/run, net_send, net_close_*, net_log, rate limit
+│  │  ├─ msg.h                  mã lỗi, bảng type (X-macro, kèm yêu cầu đăng nhập), parse request, builder JSON (jb_*), dispatch
+│  │  ├─ store.h                API lưu trữ (user, token, bạn bè, tin nhắn, nhóm, tin offline) và kiểu store_user_t
+│  │  ├─ auth.h                 auth_normalize_username, auth_conn_user, auth_init
+│  │  ├─ chat.h                 chat_init, sự kiện presence, và các helper handler dùng chung với group.c
+│  │  └─ group.h                group_init
+│  ├─ src/
+│  │  ├─ server.c               main: đọc NETCHAT_DB / NETCHAT_LOG, nối net với msg, đăng ký handler, bắt SIGINT/SIGTERM
+│  │  ├─ net.c                  epoll một thread: accept, đọc/ghi từng phần, hàng đợi gửi, seq/ack, mã hóa, timeout, dọn kết nối
+│  │  ├─ msg.c                  parse JSON, bảng type → handler, kiểm tra đăng nhập, rate limit, dựng response/event, HELLO, PING
+│  │  ├─ auth.c                 REGISTER, LOGIN, RESUME, LOGOUT, CHANGE_PASSWORD, UPDATE_PROFILE; đá đăng nhập trùng; giữ phiên 60 giây khi rớt
+│  │  ├─ chat.c                 ONLINE_LIST, USER_SEARCH, FRIEND_*, MSG_SEND, CHAT_OPEN/CLOSE, OFFLINE_ACK; EVT_USER_ONLINE/OFFLINE, EVT_OFFLINE_MSGS
+│  │  ├─ group.c                GROUP_* (tạo, mời, vào, từ chối, đuổi, rời, danh sách, thành viên, tin nhóm, lịch sử)
+│  │  ├─ store.c                toàn bộ SQL (libpq, PQexecParams): cache user, băm mật khẩu SHA-256 + salt, token, bạn bè, tin, nhóm; tự nối lại DB
+│  │  └─ client.c               netchat-client: client dòng lệnh để thử tay, không thuộc ứng dụng
+│  ├─ cJSON/                    thư viện JSON bên thứ ba
+│  └─ tests/
+│     ├─ test_frame.c           unit test khung 12 byte và Caesar (không socket)
+│     ├─ test_msg.c             unit test tầng msg: parse, get_*, builder, build_*
+│     ├─ integration.py         test tích hợp qua socket thật (cần DB): mạng, tài khoản, bạn bè, chat, offline, nhóm, timeout
+│     └─ demo_chat.py           kịch bản demo hai người dùng, in luồng C→S / S→C để trình bày
+│
 ├─ client/
-│  ├─ native/                  lõi mạng C: src/core.c · conn.c · pipe.c, Makefile, build.ps1, bin/
-│  ├─ electron/                main.cjs · preload.cjs · core-link.cjs
-│  └─ src/                     React
-└─ tools/
-   ├─ bots/                    bot Python
-   ├─ loadgen/                 bộ tạo tải C (epoll)
-   ├─ audit/                   merge.py
-   └─ bench/                   tổng hợp số liệu
+│  ├─ README.md                 lệnh và cấu trúc phía client
+│  ├─ package.json · vite.config.ts · tsconfig.json · .oxlintrc.json · index.html
+│  │                            React + Vite + TypeScript (vite.config.ts còn chèn CSP khi build, mục 10.5)
+│  ├─ assets/ · public/         ảnh mẫu, favicon, icon SVG
+│  │
+│  ├─ native/                   lõi mạng C `netchat-core` (Linux/WSL): `make` → build/netchat-core
+│  │  ├─ Makefile               build, `make test`, `make asan`
+│  │  ├─ src/core.c             main và vòng đời: thread RX (kết nối, HELLO, nhận, nối lại backoff + RESUME) và thread TX
+│  │  │                         (đọc stdin, gửi, đếm giờ PING), báo STATUS cho Electron
+│  │  ├─ src/conn.c / conn.h    mọi lời gọi socket: connect, send/recv, ghép khung, seq/ack, mã hóa, log khung
+│  │  ├─ src/pipe.c / pipe.h    stdin/stdout với Electron main: khung [uint32 length][uint8 kind][body] (mục 10.3)
+│  │  └─ tests/                 core_basic_test.py (lõi với server thật và server giả) · resume_test.py (nối lại + RESUME)
+│  │
+│  ├─ electron/                 tiến trình main của Electron (Node.js, CommonJS)
+│  │  ├─ main.cjs               cửa sổ, chạy lõi (qua wsl.exe trên Windows), --profile, đường dẫn log
+│  │  ├─ core-link.cjs          pipe với lõi: bảng id → Promise, đệm EVT_* khi chưa có ai nghe, giữ token phiên
+│  │  └─ preload.cjs            cầu duy nhất sang giao diện: phơi window.netchat (mục 10.4)
+│  │
+│  ├─ tests/contract/           test Node (`npm run test:contract`)
+│  │  ├─ rules.test.ts          nhánh giả lập theo đúng bảng lỗi và thứ tự kiểm tra của protocol
+│  │  └─ activity.test.ts       lưu lượng → sự kiện log khớp bảng activityEvents.json
+│  │
+│  └─ src/                      giao diện React
+│     ├─ main.tsx               điểm vào, nạp font và style
+│     ├─ App.tsx                chọn màn: đăng nhập / khôi phục phiên / chat / bị đá / mất kết nối; khung log hoạt động
+│     ├─ pages/
+│     │  ├─ AuthPage.tsx        đăng nhập, đăng ký (REGISTER, LOGIN); ngoài Electron thì xác thực giả lập
+│     │  ├─ ChatPage.tsx        màn chat chính: Sidebar + ChatView + các hộp thoại (thêm bạn, tạo nhóm, mời, thông tin)
+│     │  └─ UserLayout.tsx      trang tài khoản: hồ sơ, danh sách bạn bè, đổi mật khẩu, đăng xuất
+│     ├─ hooks/
+│     │  ├─ useChatPrototype.ts      state màn chat (hội thoại, bạn bè, nhóm, thông báo); chọn nhánh live hay giả lập
+│     │  ├─ useServerChat.ts         nhánh live: bạn bè, online, chat 1-1, tin offline và các EVT_* tương ứng
+│     │  ├─ useServerGroups.ts       nhánh live: nhóm (mời, vào, đuổi, rời, tin nhóm, lịch sử)
+│     │  ├─ useAccountPrototype.ts   đổi tên hiển thị, đổi mật khẩu
+│     │  ├─ useConnectionStatus.ts   STATUS của lõi → trạng thái kết nối; hết phiên, bị đá, mất kết nối
+│     │  ├─ useActivityLogStore.ts   log hoạt động suy ra từ lưu lượng thật (không có hàm ghi log)
+│     │  ├─ useAuditStore.ts         các dòng log khung của lõi cho thẻ "Mạng"
+│     │  ├─ ChatContext.ts · ActivityLogContext.ts   React context cho hai store trên
+│     │  ├─ useMockPresence.ts       trình duyệt: giả lập bạn bè lên/xuống mạng (thay EVT_USER_ONLINE/OFFLINE)
+│     │  ├─ usePagination.ts · usePagedSearch.ts     phân trang và lọc danh sách trong hộp thoại
+│     │  ├─ useDraggable.ts          kéo khung log nổi
+│     │  └─ useToasts.ts             thông báo nổi
+│     ├─ lib/
+│     │  ├─ netchat.ts          kiểu window.netchat, hasServer(), request/call, simulate(), quan sát lưu lượng và event
+│     │  ├─ errors.ts           mã lỗi (mục 6) → câu báo tiếng Việt
+│     │  ├─ activityEvents.json bảng sự kiện log duy nhất (nhãn, màu, dòng net_log tương ứng của server)
+│     │  ├─ activityMap.ts      lưu lượng → sự kiện hoạt động (hàm thuần, test bằng Node)
+│     │  ├─ activity.ts         nhãn và màu của sự kiện, đọc từ activityEvents.json
+│     │  ├─ format.ts           định dạng giờ/ngày vi-VN
+│     │  ├─ list.ts             addUnique, removeBy, matchesQuery
+│     │  └─ cx.ts               ghép className
+│     ├─ mocks/
+│     │  ├─ chat.ts             dữ liệu mẫu cho chế độ trình duyệt (tài khoản demo)
+│     │  └─ rules.ts            quy tắc server mà nhánh giả lập phải theo (có test)
+│     ├─ types/
+│     │  ├─ domain.ts           kiểu của giao diện (camelCase)
+│     │  └─ protocol.ts         ErrorCode, Limits, KickReason theo protocol
+│     ├─ styles/                tokens.css (biến màu, cỡ chữ) · base.css (reset) · ui.css (primitive dùng chung) · global.css (gom các file trên theo @layer)
+│     └─ components/
+│        ├─ auth/               LoginForm · RegisterForm · SessionRestoring (đang RESUME bằng token đã lưu)
+│        ├─ chat/               ChatView (khung hội thoại) · ChatHeader · MessageList · MessageBubble · MessageInput ·
+│        │                      ConversationList · ConversationItem · SearchBar · SystemMessage ·
+│        │                      OfflineNotice (báo số tin nhận lúc offline) · PeerStatusBanner (bên kia rớt mạng)
+│        ├─ friends/            FriendList · FriendProfile · FriendRequestCard · OnlineList (ONLINE_LIST) · AddFriendDialog (USER_SEARCH)
+│        ├─ groups/             GroupList · GroupInfoPanel (thành viên, mời, đuổi, rời) · GroupInviteCard · GroupInviteActions ·
+│        │                      CreateGroupDialog · InviteToGroupDialog · KickedNotice (bị đuổi khỏi nhóm)
+│        ├─ layout/             Sidebar · SidebarTabs · SidebarContent · FriendFilterMenu · ConversationInfoDialog ·
+│        │                      GlobalStatusArea · ConnectionBanner · ActivityLogPanel (khung log nổi) · ActivityLogToggle
+│        ├─ settings/           ProfilePanel (UPDATE_PROFILE) · AccountInsightsPanel (danh sách bạn) ·
+│        │                      ChangePasswordDialog · LogoutDialog
+│        ├─ feedback/           Screen · KickedScreen (EVT_KICKED) · DisconnectedScreen
+│        └─ common/             thành phần dùng chung: Avatar · Badge · Banner · Button · Card · Dialog · EmptyState · Hero ·
+│                               Icon · ListRow · Overlay · PagedList · Pagination · RelationBadge · Spinner · TextField · ToastHost
+│
+└─ tools/audit/
+   ├─ merge.py                  đối chiếu log khung của server và client: khung nào mất, trùng, nhảy cóc (mục 9)
+   └─ activity_check.py         đối chiếu bảng sự kiện log của giao diện với mọi net_log trong server/src/*.c
 ```
+
+Các lớp phụ thuộc: React chỉ gọi `window.netchat` (`lib/netchat.ts`); `electron/` không mở socket, chỉ chuyển qua pipe; `conn.c` là nơi duy nhất trong lõi gọi socket và `pipe.c` là nơi duy nhất biết stdin/stdout. Làm vậy để sau này có thể thêm bản Windows (Winsock, bỏ `wsl.exe`, "cách a") mà chỉ đụng một chỗ; hiện **chưa làm**: lõi chỉ có bản Linux. Phía server, phân tầng mạng / message / nghiệp vụ ở mục 11.2.
 
 ### 10.3 Giao thức pipe giữa Electron main và lõi
 
@@ -547,53 +678,62 @@ net-chat/
 | Hướng | kind | Thân | Ý nghĩa |
 |---|---|---|---|
 | main → lõi | `0x01 SEND` | JSON gửi lên server | Lõi mã hóa, đóng khung, `send()` |
-| main → lõi | `0x02 CTRL` | `{"cmd":"connect","host","port","audit","audit_file"}`, `{"cmd":"close"}`, `{"cmd":"set_session","token"}`, `{"cmd":"stats"}`, `{"cmd":"fault","drop_percent"}`, `{"cmd":"audit","level"}` | Điều khiển |
+| main → lõi | `0x02 CTRL` | `{"cmd":"connect","host","port","log_file","ping_ms"}`, `{"cmd":"close"}`, `{"cmd":"set_session","token"}` | Điều khiển |
 | lõi → main | `0x81 RECV` | JSON server gửi về (đã giải mã) | Response hoặc `EVT_*` |
 | lõi → main | `0x82 STATUS` | `{"state":"connecting\|open\|reconnecting\|restored\|closed","reason":"..."}` | Trạng thái kết nối |
-| lõi → main | `0x83 STATS` | bộ đếm phía client | Panel dev |
-| lõi → main | `0x84 AUDIT` | một dòng audit (văn bản) | Thẻ "Mạng" |
+| lõi → main | `0x84 AUDIT` | một dòng log khung (văn bản) | Thẻ "Mạng" |
+
+- `connect`: `host` mặc định `127.0.0.1`, `port` mặc định 9000, `log_file` (tùy chọn) là file log khung, theo đường dẫn mà **lõi** nhìn thấy (đường dẫn WSL như `/mnt/c/...` khi chạy qua `wsl.exe`); `ping_ms` (tùy chọn, 500–60000). Gọi khi lõi đang kết nối/mở thì bị bỏ qua.
+- `set_session`: lưu `token` (chỉ nhận ký tự `0-9a-zA-Z-_`) để `RESUME`. `close`: xóa `token`, đóng kết nối, báo `closed` (`client_closed`).
+- `SEND` khi trạng thái không phải `open`: lõi bỏ khung và ghi `DROP`. Request quá 65536 byte không đóng khung được: lõi trả `<TYPE>_RES` lỗi `ERR_TOO_LARGE` đúng `id` thay vì để main chờ hết giờ.
+- Bảng `STATUS`/`reason` ở mục 4.6. `0x84 AUDIT` mang văn bản thường (không phải JSON), đúng một dòng như trong file log.
 
 `stderr` của lõi dành cho log chẩn đoán, không lẫn với dữ liệu. Lõi tự thoát khi stdin đóng (không để tiến trình mồ côi).
 
 ### 10.4 Giao diện `window.netchat` (renderer)
 
+Chỉ có trong Electron (preload phơi ra). Chạy trên trình duyệt (`npm run dev`) thì không có `window.netchat` và giao diện dùng nhánh giả lập chạy cùng quy tắc của server (`client/src/mocks/rules.ts`, được test bằng `npm run test:contract`).
+
 ```ts
 interface NetChatApi {
-  connect(opts?: { host?: string; port?: number }): Promise<void>
+  connect(opts?: { host?: string; port?: number }): Promise<{ ok: true } | { ok: false; error: { code: number; message: string } }>
   disconnect(): Promise<void>
   request<T = unknown>(type: string, data?: object):
       Promise<{ ok: true; data: T } | { ok: false; error: { code: number; message: string } }>
+  getSession(): Promise<{ username: string; display_name: string } | null>   // vào lại sau khi tải lại trang
   onEvent(cb: (evt: { type: `EVT_${string}`; data: any }) => void): () => void
-  onStatus(cb: (s: ConnectionStatus) => void): () => void
-  onAudit(cb: (line: string) => void): () => void
-  setFault(dropPercent: number): Promise<void>
-  getStats(): Promise<ConnStats>
+  onStatus(cb: (s: { state: 'connecting' | 'open' | 'reconnecting' | 'restored' | 'closed'; reason?: string }) => void): () => void
+  onAudit(cb: (line: string) => void): () => void    // dòng log khung của lõi (thẻ "Mạng")
 }
 ```
 
-Main giữ bảng `id → Promise` (tiền tố `c-`), đưa `token` cho lõi khi thấy `LOGIN_RES`/`RESUME_RES` thành công. Renderer chỉ thấy `error.code`.
+Main giữ bảng `id → Promise` (tiền tố `c-`), đưa `token` cho lõi khi thấy `LOGIN_RES` thành công (`set_session`; `RESUME` do lõi tự lo và main không thấy `RESUME_RES`). Renderer chỉ thấy `error.code`; lỗi do main/lõi (không phải server) có `code` âm: `-1` chưa kết nối, `-2` mất kết nối khi request đang bay, `-3` quá hạn (request 10 s, kết nối 15 s), `-4` không chạy được lõi.
+
+**Đệm event.** `EVT_OFFLINE_MSGS` tới ngay sau `LOGIN_RES`, có thể trước khi màn chat kịp dựng và gọi `onEvent`. Vì vậy main giữ các `EVT_*` tới khi chưa có hàm nghe nào (tối đa 200; bỏ khi kết nối đóng) và phát lại khi `onEvent` được gọi: preload báo main qua IPC `netchat:listening` (có/không còn hàm nghe), main cũng đặt lại về "không nghe" mỗi lần trang bắt đầu tải.
 
 ### 10.5 Thiết lập Electron
 
-- `main.cjs`: `preload: path.join(__dirname, 'preload.cjs')`, `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Mở lõi bằng `child_process.spawn(corePath, [], { stdio: ['pipe','pipe','pipe'] })`, đóng lõi ở `before-quit`.
-- Đường dẫn lõi: `process.env.NETCHAT_CORE ?? path.join(__dirname, '../native/bin/netchat-core.exe')`.
+- `main.cjs`: `preload: path.join(__dirname, 'preload.cjs')`, `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Mở lõi bằng `child_process.spawn(command, args, { stdio: ['pipe','pipe','pipe'] })`, đóng lõi (`stdin.end()`) ở `before-quit`.
+- Cách chạy lõi:
+  - Windows (mặc định): `wsl.exe --exec <đường dẫn WSL của lõi>`; `C:\x\y` được đổi thành `/mnt/c/x/y`. `wsl.exe` có thể in cảnh báo (ví dụ "Failed to translate ...") nhưng chỉ ra **stderr**, còn stdin/stdout chuyển byte nguyên vẹn (đã kiểm: 256 giá trị byte). Lần chạy đầu khi WSL đang tắt mất vài giây nên thời hạn `connect` là 15 s.
+  - `NETCHAT_CORE`: đường dẫn lõi (mặc định `client/native/build/netchat-core`).
+  - `NETCHAT_CORE_WSL=0`: chạy thẳng, không qua `wsl.exe` (Linux/macOS, hoặc đã có lõi native).
+  - Thiếu `wsl.exe` hoặc thiếu file lõi: `connect()` báo lỗi rõ (`core_missing`/`core_exit`) thay vì treo.
+- `--profile=<tên>` (`npm run electron:dev -- --profile=1`): đặt `userData` riêng (`%APPDATA%\netchat-<tên>`) trước khi app `ready`, và file log khung `audit-<tên>.log` trong đó (không có `--profile` thì `audit.log`). Tiêu đề cửa sổ (taskbar, xem trước khi rê chuột) có dạng `Profile <tên> · <title trang>` để phân biệt các cửa sổ. Chạy hai profile để thử hai tài khoản thật trên một máy.
 - `preload.cjs` chỉ phơi các hàm ở mục 10.4; không phơi `ipcRenderer` thô.
-- CSP bản production: `default-src 'self'; connect-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'`.
-- Bản dev cần thêm `connect-src ws://localhost:5173` cho Vite HMR (HTTP/WebSocket giữa renderer và dev server). Đây là công cụ phát triển, không chở dữ liệu ứng dụng và không có trong bản build (`loadFile`).
-- Nhiều tài khoản thật trên một máy: `npm run electron:dev -- --profile=an` đặt `userData` riêng và tên file audit riêng cho từng profile.
+- CSP bản build (plugin Vite `transformIndexHtml`, chỉ khi `vite build`): `default-src 'self'; connect-src 'none'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'` (`font-src data:` vì Vite có thể nhúng font nhỏ thành data URI).
+- Bản dev (`npm run electron:dev`, nạp `http://localhost:5173`) **không áp CSP** để không chặn Vite HMR (WebSocket giữa renderer và dev server; công cụ phát triển, không chở dữ liệu ứng dụng). Bản build nạp bằng `loadFile` nên không cần.
 
 ### 10.6 Biên dịch và chạy
 
 | Việc | Cách |
 |---|---|
-| Server C (WSL) | `cd server && make && NETCHAT_DEV=1 ./build/netchat-server` |
 | PostgreSQL (Docker) | `docker compose up -d db` |
-| Lõi, bản Linux (WSL) | `cd client/native && make` → `build/netchat-core` |
-| Lõi, bản Windows | `gcc` của MSYS2 ucrt64: `build.ps1` → `bin/netchat-core.exe` (`-lws2_32 -pthread`); `compat.h` bọc `WSAStartup`, `closesocket`, `SOCKET`, `WSAGetLastError()` |
-| Electron | `cd client && npm run electron:dev` (đặt `NETCHAT_CORE` nếu lõi ở chỗ khác) |
-| Kết nối Windows ↔ WSL | Lõi Windows kết nối `127.0.0.1:9000`, WSL2 chuyển cổng lắng nghe ra localhost của Windows |
-
-Cây mã nên nằm trong hệ file của WSL (ví dụ `~/net-chat`) khi đo hiệu năng vì truy cập `/mnt/c` chậm hơn.
+| Server C (WSL) | `cd server && make && ./build/netchat-server` |
+| Lõi (WSL) | `cd client/native && make` → `build/netchat-core`; `make test` (~70 s, cần DB và server đã build); `make asan` (lõi + server với AddressSanitizer/UBSan) |
+| Giao diện | `cd client && npm install && npm run build` (kiểm tra: `npm run typecheck`, `npm run lint`) |
+| Electron | `cd client && npm run electron:dev -- --profile=1` (chạy `npm run dev` trước; thêm một cửa sổ `--profile=2`) |
+| Kết nối Windows ↔ WSL | Lõi chạy trong WSL nên kết nối `127.0.0.1:9000` ngay trong WSL; không cần chuyển cổng |
 
 ---
 
@@ -605,102 +745,21 @@ Cây mã nên nằm trong hệ file của WSL (ví dụ `~/net-chat`) khi đo hi
 - Đọc: `epoll_wait` → `recv` vào buffer của kết nối → lặp: đủ 12 byte header thì đọc `length`/`seq`/`ack`, kiểm tra `1..65536`, đủ `length` byte thì giải mã payload, kiểm tra `seq` (mục 9.3), gọi `msg_dispatch`, dịch buffer; chưa đủ thì chờ lần `recv` sau.
 - Ghi: `net_send` chỉ gán `seq`, điền `ack`, đóng khung, mã hóa và đưa vào hàng đợi gửi của kết nối; cuối mỗi vòng lặp epoll mới gọi `send()` một lần cho mỗi kết nối có dữ liệu, bật/tắt `EPOLLOUT` khi `send` trả `EAGAIN`. Nhờ vậy nhiều `EVT_*` sinh ra trong cùng một vòng đi chung một `send()`.
 - `recv` trả `0` (client đóng) hoặc `-1` kèm `errno != EAGAIN` (lỗi) đều dẫn tới dọn kết nối: đóng fd, giải phóng bộ nhớ, báo bạn bè và người đang chat.
-- Socket được accept với `TCP_NODELAY` và `SO_KEEPALIVE`; `NET_BACKLOG` đủ lớn (1024) cho đợt kết nối đồng loạt.
-- Mọi thao tác ghi DB nằm trong transaction ngắn; lỗi DB trả `ERR_INTERNAL`, không làm sập server.
+- Socket được accept với `TCP_NODELAY`; `NET_BACKLOG` = 128.
+- Mỗi thao tác ghi DB chủ yếu là một câu lệnh SQL (tin + biên nhận chung một câu); nhưng `MSG_SEND` gồm 2 câu (tạo hội thoại nếu chưa có, rồi lưu tin), `FRIEND_REQUEST` 3 câu (kiểm tra tồn tại, kiểm tra đã là bạn, chèn lời mời) và tin nhóm kèm một `UPDATE` "đã giao" cho mỗi người nhận đang online. Các câu này không nằm trong transaction vì từng câu độc lập và chạy lại được. Riêng `GROUP_LEAVE` (cũng dùng cho `GROUP_KICK`) cần nhiều câu có thứ tự nên chạy trong một transaction (đứt kết nối giữa chừng thì DB hủy hết, trả `ERR_INTERNAL`). Lỗi DB trả `ERR_INTERNAL`, không làm sập server. Mất kết nối PostgreSQL thì server tự nối lại (`PQreset`) và thử lại lệnh đó một lần.
+- Truy vấn DB (`PQexecParams`) chạy **đồng bộ** trong thread epoll. DB cùng máy nên chấp nhận được, nhưng khi DB chậm hoặc đang mất kết nối (nối lại tối đa 2 giây, `connect_timeout`), mọi kết nối cùng chờ.
 
 ### 11.2 Phân tầng mã
 
 | Tầng | File | Biết gì | Không biết gì |
 |---|---|---|---|
-| mạng | `net.c`, `common/frame.c`, `common/cipher.c`, `common/audit.c` | socket, epoll, khung, `seq`/`ack`, mã hóa, hàng đợi, timeout, audit | JSON, `type`, user, DB |
+| mạng | `net.c`, `common/frame.c`, `common/cipher.c`, `common/framelog.c` | socket, epoll, khung, `seq`/`ack`, mã hóa, hàng đợi, timeout, log khung | parse JSON, `type` của request, user, DB (chỉ có sẵn 3 chuỗi JSON cố định để gửi trước khi đóng: `EVT_KICKED` timeout / shutdown và `ERROR_RES` lỗi giao thức; `framelog` chỉ đọc `type` ở đầu payload để ghi log) |
 | message | `msg.c` | parse JSON, bảng `type → handler`, kiểm tra đăng nhập, rate limit, dựng response/event | socket |
-| nghiệp vụ | `auth.c`, các handler, `store.c` | user, phiên, bạn bè, nhóm, DB | khung, mã hóa |
+| nghiệp vụ | `auth.c`, `chat.c`, `group.c`, `store.c` | user, phiên, bạn bè, nhóm, DB | khung, mã hóa |
 
-### 11.3 Bộ đếm (trả qua `STATS` và dòng `STAT`)
+## 12. Ví dụ luồng
 
-```
-recv_calls  send_calls  frames_in  frames_out  bytes_in  bytes_out  epoll_waits
-conns_now   conns_peak  accepts    sendq_peak  gaps      dups       fault_drops   retrans
-kicks{login_elsewhere, timeout, server_shutdown, protocol_error}
-```
-
----
-
-## 12. Bot và đo hiệu năng
-
-### 12.1 Bot Python (`tools/bots`)
-
-Bot nói TCP thuần với cùng khung, `seq`/`ack` và mã hóa như lõi; vì là bản cài đặt độc lập nên cũng là bằng chứng đặc tả đủ rõ.
-
-```
-python3 tools/bots/run.py --host 127.0.0.1 --users 50 --scenario chat \
-        --rate 5 --duration 60 --ramp 50 --seed 1 --out results/chat-50.json
-```
-
-Mỗi bot: `HELLO` (chờ `HELLO_RES`) → `REGISTER` (bỏ qua lỗi 6) → `LOGIN` → `PING` theo `ping_ms` → kịch bản. Tên `bot001`, `bot002`..., mật khẩu cố định; `--seed` để lặp lại được; `--ramp` là số bot vào mỗi giây.
-
-| Kịch bản | Hoạt động | Kiểm chứng |
-|---|---|---|
-| `echo` | Mỗi bot gửi `ECHO` liên tục, đo RTT | Thuần đường mạng: TCP + epoll + khung |
-| `ramp` | Tăng 100 → 1000 → 5000 kết nối, mỗi bậc giữ 30 s | Số kết nối đồng thời, CPU và RAM theo kết nối |
-| `frag` | Cắt khung ở vị trí ngẫu nhiên (kể cả giữa header); dồn 50 khung vào một `send()` | Xử lý TCP là luồng byte |
-| `badframe` | `length` = 0, = 70000; JSON hỏng | `ERR_PROTOCOL` rồi đóng; JSON hỏng thì giữ kết nối |
-| `enc` | Kết nối có và không có `HELLO`; gửi khung rõ sau khi đã bật mã hóa | Mã hóa bật/tắt đúng, không lệch pha |
-| `loss` | Bật `FAULT` 5–20 % rồi nhắn liên tục | Audit in `FAULT_DROP`, `GAP`, `UNACKED` đúng lúc, ghép log không sót |
-| `slow` | Bot không đọc, bot khác đổ tin | Hàng đợi 1 MB: `QUEUE_HIGH`, `QUEUE_FULL`, `LOST_ON_CLOSE`; kết nối khác không bị ảnh hưởng |
-| `churn` | Ngắt đột ngột rồi `RESUME` | `CONN_CLOSE` kèm khoảng `seq` nghi mất, `REQ_ABORTED`, không rò fd |
-| `chat` | Kết bạn theo vòng, nhắn 1-1 ngẫu nhiên | Luồng chat đầu-cuối |
-| `group` | Nhóm 100 người, vài bot nhắn liên tục | Phát tán 1 → N |
-| `offline` | Một nửa bot offline, nhắn cho họ, rồi cho đăng nhập | `EVT_OFFLINE_MSGS`, `OFFLINE_ACK` |
-
-### 12.2 Bộ tạo tải C (`tools/loadgen`)
-
-Một thread, một vòng `epoll` (cùng cấu trúc với `net.c`), dùng `common/frame.c` và `common/cipher.c`. Mở N kết nối non-blocking; mỗi kết nối chạy máy trạng thái `HELLO` → `LOGIN` → lặp `ECHO` hoặc `MSG_SEND`; đo RTT bằng `clock_gettime(CLOCK_MONOTONIC)` vào histogram; in kết quả JSON. Có thể chạy nhiều process, mỗi process vài nghìn kết nối.
-
-Quy mô 5.000–10.000 kết nối cần chuẩn bị:
-
-| Giới hạn | Triệu chứng | Chuẩn bị |
-|---|---|---|
-| `ulimit -n` | `accept`/`socket` lỗi `EMFILE` | `ulimit -n 65535` cho server và bộ tạo tải |
-| Cổng nguồn tạm (khoảng 28.000 cho mỗi cặp địa chỉ đích) | `connect` lỗi `EADDRNOTAVAIL` | Dưới 28.000 kết nối thì đủ; nhiều hơn thì dùng nhiều địa chỉ `127.0.0.x` hoặc nhiều cổng |
-| `listen` backlog | `ECONNREFUSED` khi vào đồng loạt | `NET_BACKLOG` 1024+, `sysctl net.core.somaxconn`, hoặc vào theo đợt |
-| Chưa xác thực quá 30 s bị đóng | Kết nối không `LOGIN` bị đóng | Mọi kết nối của bộ tạo tải đều `LOGIN`; tài khoản tạo sẵn một lần bằng `seed` (REGISTER 50/giây) |
-| `LOGIN` ghi DB đồng bộ trong thread epoll | Đợt đăng nhập lớn làm server khựng | Vào theo đợt; thời gian nạp tính riêng, không tính vào số đo ổn định |
-
-### 12.3 Thước đo
-
-| Luận điểm | Thước đo | Nguồn |
-|---|---|---|
-| Chi phí cho tin nhỏ | byte trên dây ÷ byte nội dung | `bytes_in/out ÷ frames` |
-| Kết nối bền, không bắt tay lại mỗi tin | `accepts` so với số tin; RTT trên kết nối đã mở | `STATS`, bot |
-| Một thread epoll phục vụ nhiều kết nối | số kết nối đến khi p99 vượt ngưỡng; CPU, RSS theo số kết nối | `ramp`, `pidstat`, `/proc/<pid>/status` |
-| Gom gói giảm việc của hệ điều hành | `frames_in ÷ recv_calls`, `frames_out ÷ send_calls`, `ΔOutSegs ÷ frames_out` | `STATS`, `/proc/net/snmp` |
-| TCP giữ thứ tự và độ tin cậy khi mất gói | khung đến đủ, `gaps = 0`, `retrans > 0`, p99 tăng | audit `TCP_RETRANS` với `netem` |
-
-Quy tắc đo:
-
-- Độ trễ đầu-cuối chỉ đo khi người gửi và nhận ở cùng một process (`perf_counter_ns` / `CLOCK_MONOTONIC`). Báo **p50, p95, p99, max**, không báo trung bình.
-- Mỗi cấu hình bỏ 10 s đầu, đo 60 s, lặp ít nhất 3 lần, báo trung vị.
-- Đặt `NETCHAT_RATE_LIMIT=0`, `NETCHAT_AUDIT=off`, chuyển stderr của server ra `/dev/null`. Ghim CPU bằng `taskset` (server 1 nhân, bộ tạo tải các nhân khác).
-- Báo cáo hai loại: **"chỉ mạng"** (`ECHO`) và **"đầy đủ"** (có ghi DB); DB ghi đồng bộ trong thread epoll nên che mất chi phí mạng.
-- Ghi cấu hình máy: số nhân, RAM cấp cho WSL (`.wslconfig`).
-
-| Kịch bản | Kết nối | Mã hóa | Tin/s | p50 | p99 | Byte/tin | Frame/recv | Frame/send | CPU server | RSS |
-|---|---|---|---|---|---|---|---|---|---|---|
-| echo | 100 | không | | | | | | | | |
-| echo | 100 | caesar | | | | | | | | |
-| echo | 1000 | caesar | | | | | | | | |
-| echo | 5000 | caesar | | | | | | | | |
-| echo | 10000 | caesar | | | | | | | | |
-| chat (không DB) | 100 | caesar | | | | | | | | |
-| chat (có DB) | 100 | caesar | | | | | | | | |
-| chat + `netem` mất 1 % | 100 | caesar | | | | | | | | |
-
----
-
-## 13. Ví dụ luồng
-
-### 13.1 Kết nối, đăng ký, đăng nhập
+### 12.1 Kết nối, đăng ký, đăng nhập
 
 ```
 C→S {"type":"HELLO","id":"k-1","data":{"proto":1,"enc":["caesar"],"ping_ms":1000}}        (seq=1, rõ)
@@ -713,7 +772,7 @@ S→C {"type":"LOGIN_RES","id":"c-2","ok":true,"data":{"token":"9f2c...","userna
 S→C {"type":"EVT_OFFLINE_MSGS","data":{"messages":[]}}
 ```
 
-### 13.2 Kết bạn và nhắn tin
+### 12.2 Kết bạn và nhắn tin
 
 ```
 An   C→S {"type":"FRIEND_REQUEST","id":"c-3","data":{"to":"binh"}}
@@ -728,7 +787,7 @@ An   S→C {"type":"MSG_SEND_RES","id":"c-4","ok":true,"data":{"msg_id":42,"ts":
 Bình S→C {"type":"EVT_MSG","data":{"msg_id":42,"from":"an","text":"chào Bình","ts":1761412345678}}
 ```
 
-### 13.3 Nhắn khi người nhận offline
+### 12.3 Nhắn khi người nhận offline
 
 ```
 An   C→S {"type":"MSG_SEND","id":"c-5","data":{"to":"chi","text":"ngủ chưa?"}}
@@ -739,7 +798,7 @@ Chi  C→S {"type":"OFFLINE_ACK","id":"c-1","data":{"up_to_msg_id":43}}
 Chi  S→C {"type":"OFFLINE_ACK_RES","id":"c-1","ok":true}
 ```
 
-### 13.4 Nhóm chat
+### 12.4 Nhóm chat
 
 ```
 An   C→S {"type":"GROUP_CREATE","id":"c-6","data":{"name":"Nhóm LTM"}}
@@ -752,7 +811,7 @@ Bình C→S {"type":"GROUP_MSG_SEND","id":"c-11","data":{"group_id":3,"text":"he
 An   S→C {"type":"EVT_GROUP_MSG","data":{"group_id":3,"msg_id":44,"from":"binh","text":"hello cả nhóm","ts":...}}
 ```
 
-### 13.5 Một bên rớt mạng khi đang chat
+### 12.5 Một bên rớt mạng khi đang chat
 
 ```
 (An đang CHAT_OPEN với Bình, kết nối của An bị ngắt)
@@ -762,16 +821,14 @@ Bình S→C {"type":"EVT_USER_OFFLINE","data":{"username":"an"}}
 
 ---
 
-## 14. Thứ tự xây dựng
+## 13. Thứ tự xây dựng
 
-| Bước | Việc | Xong khi |
-|---|---|---|
-| 1 | Dựng môi trường: PostgreSQL (Docker), server trong WSL; sửa đường dẫn preload trong `main.cjs` | Server chạy; cửa sổ Electron mở và có `window.netchat` |
-| 2 | Tách `common/frame.c` (khung 12 byte, `seq`/`ack`), `cipher.c`, `audit.c`; cập nhật `net.c`, `test_frame.c` | Test khung và mã hóa xanh |
-| 3 | `netchat-core` tối thiểu (`connect`, `SEND`, `RECV`, `HELLO`) và `core-link.cjs` | Nút trong giao diện gửi `PING`, nhận `PONG`; log audit hai phía có `FRAME_TX`/`FRAME_RX` khớp `seq` |
-| 4 | Audit đầy đủ (mục 9) và `FAULT`; `tools/audit/merge.py`; thẻ "Mạng" | Bật `FAULT`: cả hai bên in `FAULT_DROP` và `GAP` đúng lúc |
-| 5 | `REGISTER`/`LOGIN` thật từ giao diện; kết nối lại + `RESUME` | Rút server rồi bật lại, giao diện tự về `open` |
-| 6 | Bot Python: `echo`, `frag`, `badframe`, `enc`, `loss` | Mỗi kịch bản chạy đúng như bảng 12.1 |
-| 7 | Server làm dần handler: bạn bè → `MSG_SEND` → offline → nhóm; mở dần kịch bản bot tương ứng | Mỗi handler có kịch bản bot xanh |
-| 8 | Bộ đếm, `STATS`, bộ tạo tải C, `seed` tài khoản | Giữ 1.000 kết nối `ECHO` trong 60 s, số khung bot gửi = `frames_in` |
-| 9 | Đo theo mục 12.3, leo thang tới 10.000 kết nối | Bảng kết quả có số, lặp ≥ 3 lần |
+| Bước | Việc | Xong khi | Tình trạng |
+|---|---|---|---|
+| 1 | Dựng môi trường: PostgreSQL (Docker), server trong WSL; `main.cjs` chạy lõi qua `wsl.exe` | Server chạy; cửa sổ Electron mở và có `window.netchat` | xong |
+| 2 | Tách `common/frame.c` (khung 12 byte, `seq`/`ack`), `cipher.c`, `framelog.c`; cập nhật `net.c`, `test_frame.c` | Test khung và mã hóa xanh | xong |
+| 3 | `netchat-core` (`connect`, `SEND`, `RECV`, `HELLO`, `PING`) và `core-link.cjs` | Log khung hai phía có `TX`/`RX` khớp `seq` | xong (`make -C client/native test`) |
+| 4 | Log khung (mục 9); `tools/audit/merge.py`; thẻ "Mạng" | Gửi vài tin, `merge.py` báo không mất khung; xóa tay một dòng `RX` thì báo đúng khung đó | xong (test `AuditLogTest`; thẻ "Mạng" hiện dòng `0x84`) |
+| 5 | `REGISTER`/`LOGIN` thật từ giao diện; kết nối lại + `RESUME` | Rút server rồi bật lại, giao diện tự về `open` | xong (`resume_test.py`; thử tay trên Electron) |
+| 6 | Server làm dần handler: bạn bè → `MSG_SEND` → offline → nhóm | Mỗi handler có test tích hợp xanh (`make test`) | xong |
+| 7 | Giao diện nối server cho phần còn lại: tin offline, nhóm, đổi mật khẩu/tên | Hai cửa sổ `--profile` chạy trọn các kịch bản ở chuc-nang.md mục 7 | xong cho các phần giao diện có protocol; phần còn dữ liệu giả xem chuc-nang.md 3.17 |

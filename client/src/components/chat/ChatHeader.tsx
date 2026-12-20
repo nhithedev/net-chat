@@ -28,7 +28,7 @@ export default function ChatHeader({ title, subtitle, online, kind, onInfo, onCl
       {kind !== 'groupInvite' && (
         <>
           <Button shape="icon" variant="ghost" icon="info" ariaLabel={infoLabel} onClick={onInfo} />
-          <Button variant="outline" onClick={onClose}>Ngắt kết nối</Button>
+          <Button variant="outline" onClick={onClose}>Đóng cuộc trò chuyện</Button>
         </>
       )}
     </header>

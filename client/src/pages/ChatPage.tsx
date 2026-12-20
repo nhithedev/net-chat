@@ -3,18 +3,18 @@ import ChatView from '../components/chat/ChatView'
 import EmptyState from '../components/common/EmptyState'
 import ToastHost from '../components/common/ToastHost'
 import AddFriendDialog from '../components/friends/AddFriendDialog'
+import FriendsShortcut from '../components/friends/FriendsShortcut'
 import CreateGroupDialog from '../components/groups/CreateGroupDialog'
 import InviteToGroupDialog from '../components/groups/InviteToGroupDialog'
 import KickedNotice from '../components/groups/KickedNotice'
 import ConversationInfoDialog from '../components/layout/ConversationInfoDialog'
 import GlobalStatusArea from '../components/layout/GlobalStatusArea'
 import Sidebar from '../components/layout/Sidebar'
-import { useActivityLog } from '../hooks/ActivityLogContext'
 import { ChatContext } from '../hooks/ChatContext'
 import useChatPrototype from '../hooks/useChatPrototype'
 import useConnectionStatus from '../hooks/useConnectionStatus'
 import useMockPresence from '../hooks/useMockPresence'
-import type { Account, User } from '../types/domain'
+import type { Account } from '../types/domain'
 import type { KickReason } from '../types/protocol'
 import './ChatPage.css'
 
@@ -24,29 +24,19 @@ type ChatPageProps = {
   onOpenAccount: () => void
   onKicked: (reason: KickReason) => void
   onDisconnected: (reason: KickReason) => void
-  onBlockUser: (user: User) => void
 }
 
 type DialogName = 'addFriend' | 'createGroup' | 'invite'
 
-export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKicked, onDisconnected, onBlockUser }: ChatPageProps) {
+export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKicked, onDisconnected }: ChatPageProps) {
   const connection = useConnectionStatus({ onSessionExpired, onDisconnected, onKicked })
-  const activity = useActivityLog()
-  const chat = useChatPrototype(user, connection.status, {
-    onKicked,
-    onDisconnected,
-    onBlockUser,
-    onActivity: (event, detail) => activity.log(event, { detail }),
-  })
+  const chat = useChatPrototype(user, connection.status)
   const [dialog, setDialog] = useState<DialogName | null>(null)
   const { state, actions } = chat
 
-  // Người khác kết nối/ngắt kết nối: cập nhật danh sách online và ghi log kết nối.
-  useMockPresence(state.live ? [] : state.userDirectory, (username, online) => {
-    actions.setUserPresence(username, online)
-    if (online) activity.connect(username)
-    else activity.disconnect(username)
-  })
+  // Trình duyệt: giả lập bạn bè lên/xuống mạng (thay cho EVT_USER_ONLINE/OFFLINE). Không ghi log hoạt động:
+  // client chỉ thấy việc của chính nó.
+  useMockPresence(state.live ? [] : state.userDirectory, actions.setUserPresence)
   const closeDialog = () => setDialog(null)
 
   return (
@@ -73,12 +63,16 @@ export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKick
                 onDeclineInvite={actions.declineGroupInvite}
               />
             ) : (
-              <EmptyState title="Chọn một cuộc trò chuyện" text="Chọn bạn bè hoặc nhóm từ thanh bên để bắt đầu." />
+              <EmptyState
+                title="Chọn một cuộc trò chuyện"
+                text="Chọn bạn bè hoặc nhóm từ thanh bên để bắt đầu."
+                action={state.tab === 'friends' ? undefined : <FriendsShortcut />}
+              />
             )}
           </section>
         </div>
         <ConversationInfoDialog currentUser={user.username} onInvite={() => setDialog('invite')} />
-        <AddFriendDialog open={dialog === 'addFriend'} users={state.userDirectory} onClose={closeDialog} onSubmit={actions.sendFriendRequest} />
+        <AddFriendDialog open={dialog === 'addFriend'} search={actions.searchUsers} onClose={closeDialog} onSubmit={actions.sendFriendRequest} />
         <CreateGroupDialog open={dialog === 'createGroup'} onClose={closeDialog} onSubmit={actions.createGroup} />
         <InviteToGroupDialog open={dialog === 'invite'} users={state.inviteCandidates} full={state.groupFull} onClose={closeDialog} onSubmit={actions.inviteToGroup} />
         {state.kickedGroup && <KickedNotice groupName={state.kickedGroup.name} onClose={actions.clearKickedNotice} />}

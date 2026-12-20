@@ -24,8 +24,13 @@ export default function Sidebar({ user, online, onSettings, onAddFriend, onCreat
     <aside className="sidebar">
       <header className="row">
         <strong className="sidebar__brand grow">net-chat</strong>
+        {/* Khi mở nhiều cửa sổ cùng lúc, đây là chỗ biết cửa sổ này đang đăng nhập là ai. */}
+        <div className="sidebar__me">
+          <strong className="truncate">{user.displayName}</strong>
+          <small className="subtle truncate">@{user.username}</small>
+        </div>
         <button className="sidebar__account interactive" type="button" aria-label="Mở tài khoản của tôi" onClick={onSettings}>
-          <Avatar name={user.displayName} src={user.avatarUrl} online={online} />
+          <Avatar name={user.displayName} online={online} />
         </button>
       </header>
       <SidebarTabs

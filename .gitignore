@@ -47,3 +47,6 @@ npm-debug.log*
 *~
 .DS_Store
 *:Zone.Identifier
+
+# Python
+__pycache__/

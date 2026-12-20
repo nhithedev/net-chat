@@ -1,9 +1,10 @@
 /*
- * server.c - điểm vào của server. Nối net với msg và auth (PING/PONG,
- * REGISTER, LOGIN); handler nghiệp vụ khác sẽ đăng ký thêm ở đây.
+ * server.c - điểm vào của server. Nối net với msg, rồi đăng ký handler của
+ * auth (tài khoản, phiên), chat (bạn bè, chat 1-1, tin offline) và group.
  *
  * Dùng: netchat-server [port]     (mặc định 9000)
- * DB:   biến môi trường NETCHAT_DB = conninfo libpq (mặc định chat@127.0.0.1:5432)
+ * DB:   biến môi trường NETCHAT_DB = conninfo libpq (mặc định chat@127.0.0.1:5432); mất kết nối thì tự nối lại
+ * Log:  biến môi trường NETCHAT_LOG = file log (mặc định server.log), xem protocol-v2.md mục 9
  */
 #include <signal.h>
 #include <stdio.h>
@@ -11,6 +12,8 @@
 
 #include "auth.h"
 #include "chat.h"
+#include "framelog.h"
+#include "group.h"
 #include "msg.h"
 #include "net.h"
 #include "store.h"
@@ -38,7 +41,11 @@ int main(int argc, char **argv)
 
     const char *dsn = getenv("NETCHAT_DB");
     if (!dsn || !*dsn)
-        dsn = "host=127.0.0.1 port=5432 dbname=chat user=chat password=chat";
+        dsn = "host=127.0.0.1 port=5432 dbname=chat user=chat password=chat connect_timeout=2";
+    /* Log khung (và log hoạt động) ra file để đối chiếu với log của client. */
+    const char *logfile = getenv("NETCHAT_LOG");
+    framelog_open(logfile && *logfile ? logfile : "server.log");
+
     if (!store_init(dsn))
         return 1;
 
@@ -49,6 +56,7 @@ int main(int argc, char **argv)
     };
     auth_init();
     chat_init();
+    group_init();
 
     g_server = net_server_create(port, &cb);
     if (!g_server) {
@@ -64,6 +72,7 @@ int main(int argc, char **argv)
     int rc = net_server_run(g_server);
     net_log(NULL, "đang tắt server");
     net_server_destroy(g_server);
+    framelog_close();
     store_shutdown();
     return rc == 0 ? 0 : 1;
 }

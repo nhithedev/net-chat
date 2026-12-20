@@ -15,7 +15,7 @@ import tempfile
 import time
 import unittest
 
-K_SEND, K_CTRL, K_RECV, K_STATUS = 0x01, 0x02, 0x81, 0x82
+K_SEND, K_CTRL, K_RECV, K_STATUS, K_AUDIT = 0x01, 0x02, 0x81, 0x82, 0x84
 RUN_ID = "%05x" % (int(time.time() * 1000) & 0xFFFFF)
 
 
@@ -57,6 +57,7 @@ class Core:
                                   stderr=subprocess.DEVNULL)
         self.buf = b""
         self.n = 0
+        self.audit = []          # các dòng log khung lõi gửi lên (kind 0x84, văn bản thường)
 
     def write(self, kind, obj):
         body = json.dumps(obj).encode()
@@ -84,6 +85,9 @@ class Core:
                 if len(self.buf) >= 4 + l:
                     kind, body = self.buf[4], self.buf[5:4 + l]
                     self.buf = self.buf[4 + l:]
+                    if kind == K_AUDIT:
+                        self.audit.append(body.decode())
+                        continue
                     return kind, json.loads(body)
             left = end - time.monotonic()
             if left <= 0:
@@ -122,6 +126,8 @@ class Core:
             self.p.wait(5)
         except Exception:
             self.p.kill()
+        finally:
+            self.p.stdout.close()
 
 
 class ResumeTest(unittest.TestCase):

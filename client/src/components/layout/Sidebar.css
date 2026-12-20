@@ -21,6 +21,19 @@
   font: var(--text-title);
 }
 
+/* Tên người đang đăng nhập, nằm bên trái avatar và căn phải sát avatar. */
+.sidebar__me {
+  display: grid;
+  min-width: 0;
+  max-width: 60%;
+  text-align: right;
+}
+
+.sidebar__me strong {
+  font: var(--text-body);
+  font-weight: 700;
+}
+
 .sidebar__account {
   display: grid;
   place-items: center;

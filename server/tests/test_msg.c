@@ -29,6 +29,8 @@ static void test_type_table(void)
     CHECK(msg_type_from_str("") == MSG_UNKNOWN);
     CHECK(msg_type_from_str(NULL) == MSG_UNKNOWN);
     CHECK(strcmp(msg_type_name(MSG_FRIEND_LIST), "FRIEND_LIST") == 0);
+    CHECK(msg_type_from_str("USER_SEARCH") == MSG_USER_SEARCH);
+    CHECK(msg_type_needs_auth(MSG_USER_SEARCH));
     CHECK(!msg_type_needs_auth(MSG_LOGIN));
     CHECK(!msg_type_needs_auth(MSG_PING));
     CHECK(msg_type_needs_auth(MSG_MSG_SEND));

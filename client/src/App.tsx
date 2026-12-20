@@ -5,13 +5,11 @@ import KickedScreen from './components/feedback/KickedScreen'
 import ActivityLogPanel from './components/layout/ActivityLogPanel'
 import { ActivityLogContext } from './hooks/ActivityLogContext'
 import useActivityLogStore from './hooks/useActivityLogStore'
-import { eventForKick } from './lib/activity'
-import './lib/netchat'
-import { addUnique, removeBy } from './lib/list'
+import { request, simulate } from './lib/netchat'
 import AuthPage from './pages/AuthPage'
 import ChatPage from './pages/ChatPage'
 import UserLayout from './pages/UserLayout'
-import type { Account, User } from './types/domain'
+import type { Account } from './types/domain'
 import type { KickReason } from './types/protocol'
 
 type FatalState = { kind: 'kicked' | 'disconnected'; reason: KickReason }
@@ -24,7 +22,6 @@ export default function App() {
   const [screen, setScreen] = useState<'chat' | 'account'>('chat')
   const [fatalState, setFatalState] = useState<FatalState | null>(null)
   const [restoring, setRestoring] = useState(() => window.netchat !== undefined)
-  const [blockedUsers, setBlockedUsers] = useState<User[]>([])
   const activity = useActivityLogStore(currentUser?.username)
 
   // F5: kết nối TCP vẫn nằm ở lõi, chỉ cần hỏi main xem đang đăng nhập ai.
@@ -41,15 +38,15 @@ export default function App() {
   // khi kết nối đã mất (bị đá, hết phiên) request tự thất bại và disconnect dọn nốt.
   function logout() {
     const api = window.netchat
-    if (api) void api.request('LOGOUT').then(() => api.disconnect())
+    if (api) void request('LOGOUT').then(() => api.disconnect())
+    else simulate('LOGOUT') // trình duyệt: báo cho log hoạt động như một LOGOUT_RES
     setCurrentUser(null)
     setScreen('chat')
     setFatalState(null)
-    activity.connect()
   }
 
+  // Log hoạt động tự suy ra bị đá/mất kết nối từ EVT_KICKED và STATUS (useActivityLogStore).
   function fail(kind: FatalState['kind'], reason: KickReason) {
-    activity.log(eventForKick(reason), { detail: { reason } })
     setFatalState({ kind, reason })
   }
 
@@ -73,19 +70,9 @@ export default function App() {
       screen === 'account' ? (
         <UserLayout
           user={currentUser}
-          blockedUsers={blockedUsers}
           onBack={() => setScreen('chat')}
           onUserChange={setCurrentUser}
-          onUnblock={(user) => setBlockedUsers((current) => removeBy(current, (item) => item.username, user.username))}
-          onLogout={() => {
-            activity.log('logout')
-            logout()
-          }}
-          onDelete={() => {
-            activity.log('logout')
-            setRegisteredAccount(null)
-            logout()
-          }}
+          onLogout={logout}
         />
       ) : null
 
@@ -98,7 +85,6 @@ export default function App() {
             onOpenAccount={() => setScreen('account')}
             onKicked={(reason) => fail('kicked', reason)}
             onDisconnected={(reason) => fail('disconnected', reason)}
-            onBlockUser={(user) => setBlockedUsers((current) => addUnique(current, user, (item) => item.username))}
           />
         </div>
         {account}
