@@ -1,77 +1,67 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { seedActivityLogs } from '../mocks/activity'
-import type { ActivityEvent, ActivityLogEntry, LogDetail } from '../types/domain'
+import { useEffect, useRef, useState } from 'react'
+import { fromAudit, fromEvent, fromRequest, fromStatus, type Draft } from '../lib/activityMap.ts'
+import { hasServer, observeEvents, observeTraffic } from '../lib/netchat'
+import type { ActivityLogEntry } from '../types/domain'
+import useAuditStore from './useAuditStore'
 
 const MAX_ENTRIES = 200
 
-type LogOptions = { username?: string; detail?: LogDetail }
-
-function createInitial() {
-  const seed = seedActivityLogs()
-  const connections = new Map<string, number>() // username -> conn_id đang mở
-  let maxConn = 0
-  for (const entry of seed) {
-    if (entry.connId) maxConn = Math.max(maxConn, entry.connId)
-    if (entry.username && entry.connId) {
-      if (entry.event === 'login_ok') connections.set(entry.username, entry.connId)
-      if (entry.event === 'disconnect') connections.delete(entry.username)
-    }
-  }
-  // Kết nối của chính trình duyệt này.
-  const own = maxConn + 1
-  const entries: ActivityLogEntry[] = [...seed, { id: seed.length + 1, ts: Date.now(), connId: own, event: 'connect' }]
-  return { entries, connections, own, nextId: entries.length + 1, nextConn: own + 1 }
-}
-
-// Nguồn log hoạt động dùng chung cho mọi trang. Tạm là mock cục bộ; sau này đọc từ activity_logs.
+// Nguồn log dùng chung cho mọi trang. Thẻ "Hoạt động" KHÔNG có hàm ghi log: nó suy ra từ lưu lượng
+// (request/response, EVT_*, STATUS, dòng HELLO của lõi; lib/activityMap.ts theo bảng activityEvents.json),
+// nên chỉ chứa việc của chính client này và `connId` đúng `conn_id` của server (khớp server.log).
+// Thẻ "Mạng" là log khung thật của lõi (useAuditStore).
 export default function useActivityLogStore(actor?: string) {
-  const [initial] = useState(createInitial)
-  const [entries, setEntries] = useState(initial.entries)
+  const audit = useAuditStore()
+  // Trình duyệt (không có lõi mạng): một kết nối giả của chính tab này. Electron: bắt đầu rỗng, dòng HELLO của lõi tạo `connect`.
+  const [entries, setEntries] = useState<ActivityLogEntry[]>(() =>
+    hasServer() ? [] : [{ id: 1, ts: Date.now(), connId: 1, event: 'connect' }],
+  )
   const [panelOpen, setPanelOpen] = useState(false)
-  const ids = useRef({ nextId: initial.nextId, nextConn: initial.nextConn, own: initial.own, connections: initial.connections })
+  const nextId = useRef(2)
+  const connId = useRef<number | undefined>(hasServer() ? undefined : 1) // kết nối hiện tại (từ dòng HELLO)
+  const session = useRef<string | undefined>(actor) // user đang đăng nhập ở kết nối này
   const actorRef = useRef(actor)
 
   useEffect(() => {
     actorRef.current = actor
+    if (!actor) session.current = undefined
+    else session.current ??= actor
   }, [actor])
 
-  const append = useCallback((entry: Omit<ActivityLogEntry, 'id' | 'ts'>) => {
-    const next = { ...entry, id: ids.current.nextId++, ts: Date.now() }
-    setEntries((current) => [...current, next].slice(-MAX_ENTRIES))
+  useEffect(() => {
+    function append(draft: Draft | null) {
+      if (!draft) return
+      if (draft.connId !== undefined) connId.current = draft.connId
+      if (draft.event === 'login_ok' || draft.event === 'resume') session.current = draft.username ?? session.current
+      const username = draft.username ?? session.current ?? actorRef.current
+      const entry: ActivityLogEntry = {
+        id: nextId.current++,
+        ts: Date.now(),
+        connId: draft.connId ?? connId.current,
+        username,
+        event: draft.event,
+        dir: draft.dir,
+        detail: draft.detail,
+      }
+      setEntries((current) => [...current, entry].slice(-MAX_ENTRIES))
+      if (['logout', 'kicked', 'resume_fail', 'timeout'].includes(draft.event)) session.current = undefined
+    }
+
+    const offs = [
+      observeTraffic((traffic) => append(fromRequest(traffic))),
+      observeEvents((evt) => append(fromEvent(evt.type, evt.data))),
+    ]
+    const api = window.netchat
+    if (api) {
+      offs.push(
+        api.onAudit((line) => append(fromAudit(line))),
+        api.onStatus(({ state, reason }) => append(fromStatus(state, reason, session.current !== undefined))),
+      )
+    }
+    return () => offs.forEach((off) => off())
   }, [])
 
-  // Sự kiện của chính người dùng này (kết nối hiện tại của trình duyệt).
-  const log = useCallback(
-    (event: ActivityEvent, { username, detail }: LogOptions = {}) => {
-      append({ event, detail, connId: ids.current.own, username: username ?? actorRef.current })
-    },
-    [append],
-  )
-
-  // Mở kết nối mới. Có `username` là người khác vừa kết nối + đăng nhập; không có là kết nối của chính mình.
-  const connect = useCallback(
-    (username?: string) => {
-      const connId = ids.current.nextConn++
-      append({ event: 'connect', connId })
-      if (username) {
-        ids.current.connections.set(username, connId)
-        append({ event: 'login_ok', connId, username })
-      } else {
-        ids.current.own = connId
-      }
-    },
-    [append],
-  )
-
-  const disconnect = useCallback(
-    (username: string) => {
-      append({ event: 'disconnect', connId: ids.current.connections.get(username), username })
-      ids.current.connections.delete(username)
-    },
-    [append],
-  )
-
-  return { entries, panelOpen, setPanelOpen, log, connect, disconnect }
+  return { entries, audit, panelOpen, setPanelOpen, live: hasServer() }
 }
 
 export type ActivityLogApi = ReturnType<typeof useActivityLogStore>

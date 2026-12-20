@@ -40,6 +40,13 @@
 /* Giờ chi tiết (đến giây) hiện phía trên bubble khi hover. */
 .bubble-wrap {
   position: relative;
+  /* Co theo chữ: nếu không, bubble bị kéo bằng chiều rộng cột (rộng theo tên + giờ) nên dư khoảng trống bên phải. */
+  justify-self: start;
+  max-width: 100%;
+}
+
+.bubble-row[data-mine] .bubble-wrap {
+  justify-self: end;
 }
 
 .bubble-wrap__time {
@@ -68,19 +75,18 @@
 }
 
 .bubble {
-  border: 1px solid var(--border);
-  border-radius: 20px 20px 20px 6px; /* góc nhọn phía người gửi */
-  background: var(--bg-surface);
+  border: 1px solid transparent;
+  border-radius: 20px; /* bo đều bốn góc */
+  background: var(--chat-theirs); /* tím nhạt, cùng họ với bubble của mình */
   padding: 10px 14px;
   box-shadow: var(--shadow-sm);
-  color: var(--text);
+  color: var(--chat-theirs-text);
   overflow-wrap: anywhere;
 }
 
 .bubble-row[data-mine] .bubble {
   border-color: transparent;
-  border-radius: 20px 20px 6px 20px;
-  background: linear-gradient(135deg, var(--chat-mine), var(--accent-strong));
+  background: var(--chat-mine); /* đúng màu nút gửi, không chuyển sắc */
   color: var(--chat-mine-text);
 }
 

@@ -12,6 +12,8 @@
 #define _GNU_SOURCE
 #include "net.h"
 
+#include "framelog.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -35,8 +37,8 @@
 #define NET_READS_PER_EV  8          /* chia công bằng giữa các kết nối */
 #define NET_TICK_MS       1000
 
-/* Hai thông điệp cố định mà net tự gửi (net không biết JSON nhưng giao thức
- * yêu cầu gửi trước khi đóng). Giữ đồng bộ với protocol-v2.md mục 2, 4.4. */
+/* Ba thông điệp cố định mà net tự gửi (net không parse JSON nhưng giao thức yêu cầu gửi
+ * trước khi đóng). Giữ đồng bộ với protocol-v2.md mục 2 (ERR_PROTOCOL) và 4.5, 5.7 (EVT_KICKED). */
 static const char KICK_TIMEOUT_JSON[] =
     "{\"type\":\"EVT_KICKED\",\"data\":{\"reason\":\"timeout\"}}";
 static const char KICK_SHUTDOWN_JSON[] =
@@ -103,13 +105,6 @@ struct net_server {
     int64_t          last_tick;
 };
 
-static int64_t now_s(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec;
-}
-
 static int64_t now_ms(void)
 {
     struct timespec ts;
@@ -123,25 +118,22 @@ static int64_t now_ms(void)
 
 void net_log(const net_conn_t *c, const char *fmt, ...)
 {
-    char tbuf[32];
-    time_t t = time(NULL);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    strftime(tbuf, sizeof tbuf, "%Y-%m-%d %H:%M:%S", &tm);
-
     char line[512];
     int off;
     if (c)
-        off = snprintf(line, sizeof line, "%s conn=%llu ", tbuf,
-                       (unsigned long long)c->id);
+        off = snprintf(line, sizeof line, "conn=%llu ", (unsigned long long)c->id);
     else
-        off = snprintf(line, sizeof line, "%s conn=- ", tbuf);
+        off = snprintf(line, sizeof line, "conn=- ");
 
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line + off, sizeof line - (size_t)off, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "%s\n", line);
+
+    char tbuf[32];
+    framelog_stamp(tbuf, sizeof tbuf);
+    fprintf(stderr, "%s %s\n", tbuf, line);
+    framelog_text(line);                 /* cùng nội dung vào file log (nếu đã mở) */
 }
 
 /* ================================================================
@@ -247,9 +239,14 @@ bool net_conn_hello_done(const net_conn_t *c)
     return c->hello_done;
 }
 
+bool net_conn_is_open(const net_conn_t *c)
+{
+    return c && !c->dead && !c->closing;
+}
+
 int net_conn_rate_check(net_conn_t *c, unsigned max_per_sec)
 {
-    int64_t sec = now_s();
+    int64_t sec = now_ms() / 1000;
     if (sec != c->rate_sec) {
         c->rate_sec = sec;
         c->rate_cnt = 0;
@@ -259,14 +256,18 @@ int net_conn_rate_check(net_conn_t *c, unsigned max_per_sec)
 
 int net_send(net_conn_t *c, const char *payload, uint32_t len)
 {
-    if (!c || c->dead || c->closing)
+    if (!c)
         return -1;
     if (!payload || len == 0 || len > NET_MAX_PAYLOAD)
         return -1;
+    if (c->dead || c->closing) {         /* khung bị bỏ trước khi có seq: ghi lại */
+        framelog_frame(c->id, "DROP", 0, 0, payload, len);
+        return -1;
+    }
 
     size_t pending = c->sq_len - c->sq_off;
     if (pending + NET_HEADER_LEN + len > NET_SENDQ_MAX) {
-        net_log(c, "hàng đợi gửi vượt %u byte (client đọc quá chậm), đóng",
+        net_log(c, "QUEUE_FULL pending=%zu limit=%u !!", pending,
                 (unsigned)NET_SENDQ_MAX);
         mark_dead(c);
         return -2;
@@ -295,6 +296,7 @@ int net_send(net_conn_t *c, const char *payload, uint32_t len)
     if (w < 0)
         return -1;
     c->tx_seq++;
+    framelog_frame(c->id, "TX", c->tx_seq, c->rx_last, payload, len);
     if (c->cipher)                       /* chỉ payload, header luôn ở dạng rõ */
         cipher_encode(c->sendq + c->sq_len + NET_HEADER_LEN, len);
     c->sq_len += (size_t)w;
@@ -373,19 +375,21 @@ static void handle_read(net_conn_t *c)
                 return;
             }
 
+            if (c->cipher)
+                cipher_decode((uint8_t *)p, len);   /* tại chỗ; '\0' sau payload không đổi */
+            framelog_frame(c->id, "RX", seq, ack, p, len);
+
             /* seq phải liên tục (protocol-v2 9.3): nhảy cóc thì ghi GAP nhưng vẫn
-             * xử lý; trùng hoặc cũ thì ghi DUP và bỏ khung. (ack: xem audit, chưa dùng) */
+             * xử lý; trùng hoặc cũ thì ghi DUP và bỏ khung. */
             int32_t gap = (int32_t)(seq - (c->rx_last + 1));
             if (gap < 0) {
-                net_log(c, "DUP seq=%u (đã nhận tới %u), bỏ khung", seq, c->rx_last);
+                net_log(c, "DUP seq=%u (đã nhận tới %u), bỏ khung !!", seq, c->rx_last);
                 continue;
             }
             if (gap > 0)
-                net_log(c, "GAP expected=%u got=%u missing=%d", c->rx_last + 1, seq, gap);
+                net_log(c, "GAP expected=%u got=%u missing=%d !!", c->rx_last + 1, seq, gap);
             c->rx_last = seq;
 
-            if (c->cipher)
-                cipher_decode((uint8_t *)p, len);   /* tại chỗ; '\0' sau payload không đổi */
             s->cb.on_payload(c, p, len, s->cb.userdata);
             if (c->dead || c->closing)
                 break;
@@ -473,7 +477,11 @@ static void reap_dead(net_server_t *s)
             epoll_ctl(s->epfd, EPOLL_CTL_DEL, c->fd, NULL);
             close(c->fd);
 
-            net_log(c, "đóng kết nối (còn %zu)", s->nconn);
+            /* Tổng kết để đối chiếu với client: tx_seq của server phải bằng rx_seq của
+             * client; còn byte chưa gửi thì chắc chắn các khung đó không tới. */
+            size_t unsent = c->sq_len - c->sq_off;
+            net_log(c, "CLOSE tx_seq=%u rx_seq=%u unsent_bytes=%zu%s",
+                    c->tx_seq, c->rx_last, unsent, unsent ? " !!" : "");
             if (s->cb.on_close)
                 s->cb.on_close(c, s->cb.userdata);
 

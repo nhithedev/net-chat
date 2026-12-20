@@ -1,10 +1,13 @@
 // Cầu nối giữa Electron main và lõi mạng C (protocol-v2.md mục 10.3, 10.4).
 //
-// - Khởi chạy `netchat-core` làm tiến trình con, nói chuyện qua stdin/stdout.
+// - Khởi chạy `netchat-core` làm tiến trình con (trên Windows là `wsl.exe --exec <lõi>`, xem main.cjs),
+//   nói chuyện qua stdin/stdout.
 // - Pipe là luồng byte nên dùng khung  [uint32 BE length][uint8 kind][body]
 //   (length = 1 + độ dài body), tự ghép/tách như với TCP.
 // - Giữ bảng  id -> Promise  để trả response về đúng chỗ gọi; message không có
 //   id khớp (EVT_*) được chuyển lên giao diện qua onEvent.
+// - EVT_* tới khi renderer chưa nghe (ví dụ EVT_OFFLINE_MSGS đến ngay sau LOGIN_RES, trước khi màn chat
+//   dựng xong) được giữ lại (tối đa 200) và phát khi renderer đăng ký nghe (setListening).
 // - Token phiên: LOGIN thành công thì main đưa token cho lõi (set_session) để lõi tự
 //   RESUME khi rớt mạng, rồi bỏ token khỏi kết quả trả cho giao diện (token chỉ nằm
 //   ở main và lõi, protocol-v2 4.6). LOGOUT thành công hoặc disconnect thì xóa token và đóng kết nối.
@@ -15,15 +18,26 @@ const K_SEND = 0x01
 const K_CTRL = 0x02
 const K_RECV = 0x81
 const K_STATUS = 0x82
+const K_AUDIT = 0x84 // một dòng log khung (văn bản thường, không phải JSON)
 
-const CONNECT_TIMEOUT_MS = 8000
+// Lần đầu `wsl.exe` có thể mất vài giây để khởi động WSL.
+const CONNECT_TIMEOUT_MS = 15000
 const REQUEST_TIMEOUT_MS = 10000
+const EVENT_BACKLOG = 200
 
 const NOT_CONNECTED = { ok: false, error: { code: -1, message: 'Chưa kết nối tới máy chủ' } }
 const CONNECTION_LOST = { ok: false, error: { code: -2, message: 'Mất kết nối tới máy chủ' } }
 const TIMEOUT = { ok: false, error: { code: -3, message: 'Máy chủ không phản hồi' } }
 
-function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
+// Lý do `closed` của lõi -> câu báo cho người dùng khi connect() thất bại.
+const CLOSED_MESSAGES = {
+  core_missing: 'Không chạy được lõi mạng (thiếu wsl.exe hoặc chưa build netchat-core: make -C client/native)',
+  core_exit: 'Lõi mạng thoát ngay khi khởi động (chưa build netchat-core trong WSL?)',
+  connect_failed: 'Không kết nối được máy chủ (đã chạy server chưa?)',
+  hello_failed: 'Máy chủ không trả lời HELLO',
+}
+
+function createCoreLink({ command, args = [], logFile, onEvent, onStatus, onAudit, onLog }) {
   let core = null
   let rx = Buffer.alloc(0)
   let state = 'closed' // connecting | open | reconnecting | closed
@@ -31,12 +45,35 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   const pending = new Map() // id -> { type, resolve, timer }
   let waiters = [] // đang chờ kết quả của connect()
   let session = null // người đang đăng nhập; renderer hỏi lại sau khi tải lại trang (F5)
+  let listening = false
+  let backlog = []
+
+  function emitEvent(msg) {
+    if (listening) {
+      onEvent?.(msg)
+      return
+    }
+    backlog.push(msg)
+    if (backlog.length > EVENT_BACKLOG) backlog.shift()
+  }
+
+  /** Renderer báo đã (chưa) có hàm nghe EVT_*; có thì phát bù những gì đã giữ. */
+  function setListening(on) {
+    listening = on
+    if (!on) return
+    const q = backlog
+    backlog = []
+    q.forEach((m) => onEvent?.(m))
+  }
 
   function setState(next, reason) {
     onStatus?.({ state: next, reason }) // giao diện thấy cả 'restored'
     // 'restored' chỉ là mốc báo; ngay sau đó lõi báo 'open'.
     state = next === 'restored' ? 'open' : next
-    if (state === 'closed') session = null
+    if (state === 'closed') {
+      session = null
+      backlog = [] // event của phiên đã đóng không còn ý nghĩa với phiên sau
+    }
     if (state === 'open' || state === 'closed') {
       const w = waiters
       waiters = []
@@ -55,6 +92,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   }
 
   function writeFrame(kind, bodyObj) {
+    if (!core) return
     const body = Buffer.from(JSON.stringify(bodyObj), 'utf8')
     const head = Buffer.alloc(5)
     head.writeUInt32BE(1 + body.length, 0)
@@ -63,6 +101,10 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   }
 
   function handleFrame(kind, text) {
+    if (kind === K_AUDIT) {
+      onAudit?.(text)
+      return
+    }
     let msg
     try {
       msg = JSON.parse(text)
@@ -95,7 +137,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
         }
       } else if (typeof msg.type === 'string' && msg.type.startsWith('EVT_')) {
         if (msg.type === 'EVT_KICKED' && msg.data?.reason === 'login_elsewhere') session = null
-        onEvent?.(msg)
+        emitEvent(msg)
       }
       // PONG và response muộn (đã quá hạn) bị bỏ qua.
     }
@@ -116,17 +158,21 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
 
   function start() {
     if (core) return
-    core = spawn(corePath, [], { stdio: ['pipe', 'pipe', 'pipe'] })
-    core.stdout.on('data', onCoreData)
-    core.stderr.on('data', (d) => onLog?.('core: ' + d.toString().trim()))
-    core.on('error', (err) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    core = child
+    child.stdout.on('data', onCoreData)
+    child.stderr.on('data', (d) => onLog?.('core: ' + d.toString().trim()))
+    child.stdin.on('error', () => {}) // lõi đã thoát: 'exit' lo phần còn lại
+    child.on('error', (err) => {
       onLog?.('không chạy được lõi mạng: ' + err.message)
-      core = null
+      if (core === child) core = null
       setState('closed', 'core_missing')
     })
-    core.on('exit', () => {
+    child.on('exit', (code) => {
+      if (core !== child) return // 'error' đã xử lý
       core = null
       rx = Buffer.alloc(0)
+      onLog?.('lõi mạng đã thoát (mã ' + code + ')')
       setState('closed', 'core_exit')
     })
   }
@@ -134,7 +180,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
   // Kết nối (hoặc dùng lại kết nối đang mở). Trả { ok } hoặc { ok:false, error }.
   function connect({ host = '127.0.0.1', port = 9000 } = {}) {
     start()
-    if (!core) return Promise.resolve({ ok: false, error: { code: -4, message: 'Không tìm thấy lõi mạng' } })
+    if (!core) return Promise.resolve({ ok: false, error: { code: -4, message: CLOSED_MESSAGES.core_missing } })
     if (state === 'open') return Promise.resolve({ ok: true })
     // Đang tự kết nối lại: chờ kết quả, không mở kết nối mới chen vào.
 
@@ -145,10 +191,16 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
       }, CONNECT_TIMEOUT_MS)
       const done = (s, reason) => {
         clearTimeout(timer)
-        resolve(s === 'open' ? { ok: true } : { ok: false, error: { code: -1, message: 'Không kết nối được máy chủ (' + reason + ')' } })
+        resolve(
+          s === 'open'
+            ? { ok: true }
+            : { ok: false, error: { code: -1, message: CLOSED_MESSAGES[reason] ?? 'Không kết nối được máy chủ (' + reason + ')' } },
+        )
       }
       waiters.push(done)
-      if (state !== 'connecting' && state !== 'reconnecting') writeFrame(K_CTRL, { cmd: 'connect', host, port })
+      if (state !== 'connecting' && state !== 'reconnecting') {
+        writeFrame(K_CTRL, { cmd: 'connect', host, port, log_file: logFile })
+      }
     })
   }
 
@@ -178,7 +230,7 @@ function createCoreLink({ corePath, onEvent, onStatus, onLog }) {
     }
   }
 
-  return { connect, disconnect, request, stop, getState: () => state, getSession: () => session }
+  return { connect, disconnect, request, stop, setListening, getState: () => state, getSession: () => session }
 }
 
 module.exports = { createCoreLink }

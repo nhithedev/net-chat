@@ -1,11 +1,11 @@
 /*
  * client.c - client dòng lệnh để thử server bằng tay (không phải client thật
- * của ứng dụng; client thật là React qua gateway).
+ * của ứng dụng; client thật là React + Electron + lõi C netchat-core).
  *
  * Dùng: netchat-client [host] [port]     (mặc định 127.0.0.1 9000)
  *
  * Gõ vào một dòng rồi Enter:
- *   {"type":"PING","id":"c-1"}   gửi nguyên dòng JSON đó (tự thêm 4 byte độ dài)
+ *   {"type":"PING","id":"c-1"}   gửi nguyên dòng JSON đó (tự thêm header 12 byte)
  *   /ping                        gửi PING với id tự sinh
  *   /quit  (hoặc Ctrl+D)         thoát
  * Mọi message server gửi về được in ra dạng "<< {...}".

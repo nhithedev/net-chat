@@ -1,5 +1,5 @@
 /*
- * net.h - tầng mạng: socket, epoll, framing (protocol.md mục 2, 4.4, 7, 9)
+ * net.h - tầng mạng: socket, epoll, framing (protocol-v2.md mục 2, 4.4, 7, 9)
  *
  * Trách nhiệm:
  *   - listen/accept, epoll non-blocking, đọc/ghi từng phần
@@ -112,6 +112,9 @@ void *net_conn_get_data(const net_conn_t *c);
  */
 void net_conn_set_cipher(net_conn_t *c, bool on);
 bool net_conn_hello_done(const net_conn_t *c);
+
+/* Kết nối còn nhận được dữ liệu gửi đi (chưa bị đánh dấu đóng). */
+bool net_conn_is_open(const net_conn_t *c);
 
 /*
  * Đếm 1 message nhận được trong giây hiện tại (cửa sổ cố định 1 giây).

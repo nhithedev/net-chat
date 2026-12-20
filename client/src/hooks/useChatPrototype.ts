@@ -7,15 +7,26 @@ import {
   demoInvites,
   demoMembers,
   demoOfflineCount,
+  demoOfflineHasMore,
   demoPendingIn,
-  demoToasts,
   userDirectory,
 } from '../mocks/chat'
-import { ErrorCode, Limits, type ErrorCodeValue, type KickReason } from '../types/protocol'
+import {
+  friendRequestError,
+  groupInviteError,
+  groupKickError,
+  isDelivered,
+  messageError,
+  ownerAfterLeave,
+  searchDirectory,
+  userSearchError,
+  type Failure,
+} from '../mocks/rules.ts'
+import { describeError } from '../lib/errors'
+import { ErrorCode, Limits, type ErrorCodeValue } from '../types/protocol'
 import type {
   Account,
   ActionResult,
-  ActivityEvent,
   ChatMessage,
   ConnectionStatus,
   Conversation,
@@ -28,36 +39,26 @@ import type {
   GroupInviteConversation,
   GroupMember,
   GroupView,
-  LogDetail,
   SystemMessage,
   Tab,
   User,
   UserMessage,
+  UserSearchResult,
 } from '../types/domain'
-import { hasServer } from '../lib/netchat'
+import { hasServer, publishEvent, simulate } from '../lib/netchat'
 import useServerChat from './useServerChat'
+import useServerGroups from './useServerGroups'
 import useToasts from './useToasts'
-
-type Callbacks = {
-  onKicked?: (reason: KickReason) => void
-  onDisconnected?: (reason: KickReason) => void
-  onBlockUser?: (user: User) => void
-  onActivity?: (event: ActivityEvent, detail?: LogDetail) => void // ghi activity_logs, không gửi nội dung tin
-}
 
 // Popup thông tin độc lập với hội thoại đang mở: xem info không làm đổi hội thoại.
 export type InfoTarget = { kind: 'user'; username: string } | { kind: 'group'; groupId: number }
 
 type ConversationPatch = Partial<Pick<Conversation, 'unread' | 'loading' | 'messages'>>
-type OfflineBatch = { key: string; messages: UserMessage[] }
 
+// Các hằng dưới đây chỉ là độ trễ giả của nhánh trình duyệt (server thật trả lời theo mạng).
 const LOAD_HISTORY_MS = 500
 const SEND_ACK_MS = 700
-const errorMessages: Partial<Record<ErrorCodeValue, string>> = {
-  [ErrorCode.RateLimit]: 'Bạn gửi quá nhanh.',
-  [ErrorCode.TooLarge]: 'Nội dung gửi vượt quá giới hạn.',
-  [ErrorCode.Internal]: 'Máy chủ đang gặp sự cố. Vui lòng thử lại.',
-}
+const INVITE_ACCEPT_MS = 2500
 
 let localCounter = 0
 const localId = (prefix: string) => `${prefix}-${Date.now()}-${++localCounter}`
@@ -93,13 +94,11 @@ function buildInviteConversation(invite: GroupInvite): GroupInviteConversation {
   }
 }
 
-export default function useChatPrototype(
-  currentUser: Account,
-  connectionStatus: ConnectionStatus = 'open',
-  { onKicked, onDisconnected, onBlockUser, onActivity }: Callbacks = {},
-) {
-  const track = (event: ActivityEvent, detail?: LogDetail) => onActivity?.(event, detail)
-  const live = hasServer() // trong Electron: bạn bè và chat 1-1 lấy từ server
+// State của màn chat. Trong Electron (live) bạn bè, chat 1-1, nhóm và tin offline đi qua server thật
+// (useServerChat, useServerGroups). Trên trình duyệt chạy nhánh giả lập bên dưới theo cùng quy tắc của
+// server (mocks/rules.ts) và báo lại bằng simulate() để log hoạt động giống hệt.
+export default function useChatPrototype(currentUser: Account, connectionStatus: ConnectionStatus = 'open') {
+  const live = hasServer()
   const hasDemoData = !live && currentUser.username === 'demo'
   const demo = <T,>(value: T, empty: T) => (hasDemoData ? value : empty)
 
@@ -121,18 +120,28 @@ export default function useChatPrototype(
     live ? [] : userDirectory.filter((user) => user.username !== currentUser.username),
   )
   const [offlineCount, setOfflineCount] = useState(() => demo(demoOfflineCount, 0))
-  const [offlineHasMore, setOfflineHasMore] = useState(hasDemoData)
-  const { toasts, addToast, dismissToast } = useToasts(hasDemoData ? demoToasts : [])
-  const nextGroupId = useRef(1000) // id tạm đến khi server cấp group_id
+  const [offlineHasMore, setOfflineHasMore] = useState(() => hasDemoData && demoOfflineHasMore)
+  const { toasts, addToast, dismissToast } = useToasts()
+  const nextGroupId = useRef(1000) // mock: id nhóm thay cho group_id server cấp
+  const pendingInvites = useRef(new Map<number, Set<string>>()) // mock: người đã được mời, chưa trả lời
+  const names = useRef(new Map<string, string>()) // username -> display_name đã biết (live)
 
   const isOnline = (username: string, fallback = false) =>
     (live ? friends.find((user) => user.username === username)?.online : undefined) ??
     presenceUsers.find((user) => user.username === username)?.online ??
     fallback
 
+  const showConversation = (key: string) => {
+    setActiveInvite(null)
+    setActiveKey(key)
+    setInfoTarget(null)
+    setTab('messages')
+  }
+
   const server = useServerChat({
     live,
     me: currentUser.username,
+    names,
     activeKey,
     conversations,
     setFriends,
@@ -140,16 +149,36 @@ export default function useChatPrototype(
     setPendingOut,
     setOnlineUsers: setPresenceUsers,
     setConversations,
-    showConversation: (key) => {
-      setActiveInvite(null)
-      setActiveKey(key)
-      setInfoTarget(null)
-      setTab('messages')
-    },
+    setOfflineCount,
+    setOfflineHasMore,
+    groupTitle: (groupId) => groups.find((group) => group.groupId === groupId)?.name ?? `Nhóm ${groupId}`,
+    showConversation,
     hideConversation: (key) => setActiveKey((current) => (current === key ? null : current)),
     closeInfo: () => setInfoTarget(null),
     addToast,
-    track,
+  })
+
+  const serverGroups = useServerGroups({
+    live,
+    me: { username: currentUser.username, displayName: currentUser.displayName },
+    names,
+    activeKey,
+    activeInvite,
+    groups,
+    conversations,
+    setGroups,
+    setMembers,
+    setInvites,
+    setConversations,
+    setKickedGroup,
+    showConversation,
+    clearActive: () => {
+      setActiveKey(null)
+      setActiveInvite(null)
+    },
+    leaveToTab: (next) => leaveToTab(next),
+    setTab,
+    addToast,
   })
 
   const inviteConversation = useMemo(
@@ -192,9 +221,10 @@ export default function useChatPrototype(
     return 'none'
   }
 
-  const inviteCandidates = presenceUsers
+  // Server chỉ cho mời bạn bè (ERR_NOT_FRIENDS): chỉ liệt kê bạn bè chưa ở trong nhóm, cả người đang offline.
+  const inviteCandidates = friends
     .filter((user) => !activeGroupMembers.some((member) => member.username === user.username))
-    .map((user) => ({ ...user, isFriend: friends.some((friend) => friend.username === user.username) }))
+    .map((user) => ({ ...user, isFriend: true }))
 
   // ---- helpers cập nhật state -------------------------------------------
 
@@ -244,7 +274,7 @@ export default function useChatPrototype(
   // ---- hội thoại ---------------------------------------------------------
 
   function openConversation(item: ConversationSummary) {
-    if (live && server.openDm(item.key)) return
+    if (live && (server.openDm(item.key) || serverGroups.openByKey(item.key))) return
     openConversationKey(item.key)
   }
 
@@ -273,6 +303,7 @@ export default function useChatPrototype(
   }
 
   function openGroup(group: Group) {
+    if (live) return serverGroups.openGroup(group)
     openConversationKey(groupKey(group.groupId), {
       key: groupKey(group.groupId),
       kind: 'group',
@@ -305,6 +336,11 @@ export default function useChatPrototype(
       void server.send(key, target.username, text)
       return
     }
+    if (live && target.kind === 'group') {
+      void serverGroups.send(key, target.groupId, text)
+      return
+    }
+    const conversation = conversations[key]
     const sending = connectionStatus === 'open'
     const message: UserMessage = {
       msgId: localId('local'),
@@ -315,16 +351,27 @@ export default function useChatPrototype(
       sending,
     }
     appendMessage(key, message)
-    const conversation = conversations[key]
-    if (conversation.kind === 'dm') track('msg_send', { to: conversation.username })
-    else if (conversation.kind === 'group') track('group_msg_send', { group_id: conversation.groupId })
     if (!sending) return
-    window.setTimeout(() => {
-      patchConversation(key, (conversation) => ({
-        messages: conversation.messages.map((item) =>
-          !item.system && item.msgId === message.msgId ? { ...item, delivered: true, sending: false } : item,
-        ),
+
+    const resolve = (change: Partial<UserMessage>) =>
+      patchConversation(key, (current) => ({
+        messages: current.messages.map((item) => (!item.system && item.msgId === message.msgId ? { ...item, ...change } : item)),
       }))
+    window.setTimeout(() => {
+      if (conversation.kind === 'dm') {
+        const failure = messageError(text, { exists: true, isFriend: friends.some((friend) => friend.username === conversation.username) })
+        if (failure) {
+          resolve({ sending: false, failed: true })
+          return addToast(describeError({ code: failure.code, message: '' }), 'error')
+        }
+        // Như MSG_SEND_RES: delivered chỉ true khi người nhận đang có kết nối, không thì tin nằm chờ ở server.
+        const delivered = isDelivered(isOnline(conversation.username, conversation.online))
+        resolve({ sending: false, delivered })
+        simulate('MSG_SEND', { to: conversation.username, text }, { ok: true, data: { msg_id: message.msgId, ts: message.ts, delivered } })
+      } else if (conversation.kind === 'group') {
+        resolve({ sending: false, delivered: true }) // nhóm: ok nghĩa là đã lưu và đẩy cho thành viên online
+        simulate('GROUP_MSG_SEND', { group_id: conversation.groupId, text }, { ok: true, data: { msg_id: message.msgId } })
+      }
     }, SEND_ACK_MS)
   }
 
@@ -333,77 +380,58 @@ export default function useChatPrototype(
   function acceptFriend(user: Friend) {
     setPendingIn((current) => removeBy(current, (item) => item.username, user.username))
     setFriends((current) => addUnique(current, user, (item) => item.username))
-    track('friend_accept', { from: user.username })
+    simulate('FRIEND_ACCEPT', { from: user.username })
     addToast(`${user.displayName} đã trở thành bạn bè.`)
   }
 
   function rejectFriend(user: Friend) {
     setPendingIn((current) => removeBy(current, (item) => item.username, user.username))
-    track('friend_reject', { from: user.username })
+    simulate('FRIEND_REJECT', { from: user.username })
   }
 
-  function receiveFriendRequest(user: Friend) {
-    setPendingIn((current) => addUnique(current, user, (item) => item.username))
-    addToast(`${user.displayName} đã gửi lời mời kết bạn.`)
-  }
-
-  function receiveFriendAccepted(user: Friend) {
-    setPendingOut((current) => removeBy(current, (item) => item.username, user.username))
-    setFriends((current) => addUnique(current, user, (item) => item.username))
-    addToast(`${user.displayName} đã chấp nhận lời mời kết bạn.`)
-  }
-
-  function receiveFriendRejected(user: Friend) {
-    setPendingOut((current) => removeBy(current, (item) => item.username, user.username))
-    addToast(`${user.displayName} đã từ chối lời mời kết bạn.`)
-  }
-
-  // ext: schema.sql có friend_requests.status = 'cancelled', protocol.md chưa có lệnh hủy lời mời.
-  function cancelFriendRequest(user: Friend) {
-    setPendingOut((current) => removeBy(current, (item) => item.username, user.username))
-    track('friend_cancel', { to: user.username })
-    addToast(`Đã hủy lời mời kết bạn tới ${user.displayName}.`)
-  }
-
-  function receiveFriendCancelled(user: Friend) {
-    setPendingIn((current) => removeBy(current, (item) => item.username, user.username))
-  }
-
+  // Giả lập bạn bè lên/xuống mạng (thay cho EVT_USER_ONLINE/OFFLINE).
   function setUserPresence(username: string, online: boolean) {
-    const setOnline = (list: Friend[]) =>
-      list.map((user) => (user.username === username ? { ...user, online, lastSeenAt: online ? user.lastSeenAt : Date.now() } : user))
+    const setOnline = (list: Friend[]) => list.map((user) => (user.username === username ? { ...user, online } : user))
     setPresenceUsers(setOnline)
     setFriends(setOnline)
     const user = presenceUsers.find((item) => item.username === username)
-    // EVT_USER_ONLINE chỉ gửi cho bạn bè (protocol.md §5.2).
+    // EVT_USER_ONLINE chỉ gửi cho bạn bè (protocol-v2.md mục 5.2).
     if (online && user && friends.some((friend) => friend.username === username)) addToast(`${user.displayName} đang online.`)
   }
 
   function sendFriendRequest(username: string): ActionResult {
-    const normalized = username.toLowerCase()
-    if (normalized === currentUser.username.toLowerCase()) return { ok: false, code: 'self' }
-    const user = userDirectory.find((item) => item.username.toLowerCase() === normalized)
-    if (!user) return { ok: false, code: ErrorCode.NotFound }
-    const known = [...friends, ...pendingIn, ...pendingOut]
-    if (known.some((item) => item.username === user.username)) return { ok: false, code: ErrorCode.AlreadyExists }
+    const to = username.trim().toLowerCase()
+    const failure = friendRequestError(currentUser.username, to, {
+      directory: userDirectory.map((item) => item.username),
+      friends: friends.map((item) => item.username),
+      pendingIn: pendingIn.map((item) => item.username),
+      pendingOut: pendingOut.map((item) => item.username),
+    })
+    if (failure) {
+      simulate('FRIEND_REQUEST', { to }, { ok: false, error: { code: failure.code } })
+      // Server trả BadRequest cho "tự mời mình" và cho username sai định dạng; giao diện hiểu là 'self'/"không tìm thấy".
+      return { ok: false, code: to === currentUser.username ? 'self' : (failure.code as ErrorCodeValue) }
+    }
+    const user = userDirectory.find((item) => item.username === to) as Friend
     setPendingOut((current) => [...current, user])
-    track('friend_request', { to: user.username })
+    simulate('FRIEND_REQUEST', { to })
     addToast(`Đã gửi lời mời kết bạn tới ${user.displayName}.`)
     return { ok: true }
+  }
+
+  // USER_SEARCH của nhánh giả lập: tìm trong cả người offline của danh bạ mẫu, theo đúng quy tắc của server.
+  function searchUsersMock(query: string, offset: number, limit: number): Promise<UserSearchResult> {
+    const failure = userSearchError(query, limit, offset)
+    if (failure) return Promise.resolve({ ok: false, error: describeError({ code: failure.code, message: '' }) })
+    const directory = presenceUsers.map((user) => ({ ...user, relation: relationOf(user.username) }))
+    return Promise.resolve({ ok: true, ...searchDirectory(currentUser.username, query, directory, offset, limit) })
   }
 
   function removeFriend(friend: Friend) {
     setFriends((current) => removeBy(current, (item) => item.username, friend.username))
     afterFriendRemoved(friend.username)
-    track('friend_remove', { username: friend.username })
+    simulate('FRIEND_REMOVE', { username: friend.username })
     addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
-  }
-
-  function blockFriend(friend: Friend) {
-    setFriends((current) => removeBy(current, (item) => item.username, friend.username))
-    afterFriendRemoved(friend.username)
-    onBlockUser?.(friend)
-    addToast(`Đã chặn ${friend.displayName}.`)
   }
 
   // ---- nhóm --------------------------------------------------------------
@@ -431,7 +459,8 @@ export default function useChatPrototype(
 
   const selfMember: GroupMember = { username: currentUser.username, displayName: currentUser.displayName, online: true }
 
-  function createGroup(name: string): ActionResult {
+  function createGroup(name: string): ActionResult | Promise<ActionResult> {
+    if (live) return serverGroups.createGroup(name.trim())
     const cleanName = name.trim()
     if (cleanName.length < 1 || cleanName.length > Limits.groupNameMax) return { ok: false, error: 'Tên nhóm không hợp lệ.' }
     nextGroupId.current += 1
@@ -440,12 +469,13 @@ export default function useChatPrototype(
       [selfMember],
       `${currentUser.displayName} đã tạo nhóm`,
     )
-    track('group_create', { group_id: nextGroupId.current })
+    simulate('GROUP_CREATE', { name: cleanName }, { ok: true, data: { group_id: nextGroupId.current } })
     addToast(`Đã tạo nhóm ${cleanName}.`)
     return { ok: true }
   }
 
   function acceptGroupInvite() {
+    if (live) return serverGroups.acceptInvite()
     if (!activeInvite) return
     const invite = activeInvite
     addGroup(
@@ -455,117 +485,106 @@ export default function useChatPrototype(
     )
     setInvites((current) => removeBy(current, (item) => item.groupId, invite.groupId))
     setTab('groups')
-    track('group_join', { group_id: invite.groupId })
+    simulate('GROUP_ACCEPT', { group_id: invite.groupId })
     addToast(`Đã tham gia nhóm ${invite.name}.`)
   }
 
   function declineGroupInvite() {
+    if (live) return serverGroups.declineInvite()
     if (!activeInvite) return
     setInvites((current) => removeBy(current, (item) => item.groupId, activeInvite.groupId))
+    simulate('GROUP_DECLINE', { group_id: activeInvite.groupId })
     closeConversation()
     addToast('Đã từ chối lời mời nhóm.')
   }
 
-  function inviteToGroup(usernames: string[]): ActionResult {
-    if (!activeGroupId || activeGroupMembers.length >= Limits.groupMembersMax) return { ok: false }
-    const invited = inviteCandidates.filter((candidate) => usernames.includes(candidate.username))
-    const names = invited.map((candidate) => candidate.displayName)
-    if (!names.length) return { ok: false }
-    invited.forEach((candidate) => track('group_invite', { group_id: activeGroupId, to: candidate.username }))
-    addToast(`Đã gửi lời mời nhóm tới ${names.join(', ')}.`)
-    return { ok: true }
+  // Người dùng rời/bị đuổi khỏi nhóm (mock): cập nhật danh sách thành viên và chuyển owner như server (mục 5.5).
+  function removeMember(groupId: number, user: User, notice = `${user.displayName} đã rời nhóm`) {
+    const before = members[groupId] ?? []
+    const group = groups.find((item) => item.groupId === groupId)
+    setMembers((current) => ({ ...current, [groupId]: removeBy(current[groupId] ?? [], (item) => item.username, user.username) }))
+    if (group) {
+      const owner = ownerAfterLeave(group.owner, before.map((item) => item.username), user.username)
+      if (owner && owner !== group.owner) setGroups((current) => current.map((item) => (item.groupId === groupId ? { ...item, owner } : item)))
+    }
+    if (conversations[groupKey(groupId)]) appendMessage(groupKey(groupId), systemMessage(notice))
   }
 
-  function removeMember(groupId: number, user: User) {
-    setMembers((current) => ({
-      ...current,
-      [groupId]: removeBy(current[groupId] ?? [], (item) => item.username, user.username),
-    }))
-    if (conversations[groupKey(groupId)]) appendMessage(groupKey(groupId), systemMessage(`${user.displayName} đã rời nhóm`))
+  // Mock: người được mời (một người bạn) chấp nhận sau ít giây; các thành viên hiện có nhận EVT_GROUP_JOINED.
+  function scheduleInviteAcceptance(groupId: number, invitee: GroupMember) {
+    window.setTimeout(() => {
+      const waiting = pendingInvites.current.get(groupId)
+      if (!waiting?.delete(invitee.username)) return
+      setMembers((current) => (current[groupId] ? { ...current, [groupId]: addUnique(current[groupId], invitee, (item) => item.username) } : current))
+      if (conversations[groupKey(groupId)]) appendMessage(groupKey(groupId), systemMessage(`${invitee.displayName} đã vào nhóm`))
+      publishEvent({ type: 'EVT_GROUP_JOINED', data: { group_id: groupId, username: invitee.username } })
+    }, INVITE_ACCEPT_MS)
+  }
+
+  function inviteToGroup(usernames: string[]): ActionResult | Promise<ActionResult> {
+    if (live && activeGroupId) return serverGroups.inviteTo(activeGroupId, usernames)
+    if (!activeGroupId) return { ok: false }
+    const waiting = pendingInvites.current.get(activeGroupId) ?? new Set<string>()
+    pendingInvites.current.set(activeGroupId, waiting)
+    const invited: string[] = []
+    const failures: string[] = []
+    for (const username of usernames) {
+      const target = userDirectory.find((item) => item.username === username)
+      const failure: Failure | null = groupInviteError({
+        callerIsMember: activeGroupMembers.some((member) => member.username === currentUser.username),
+        targetExists: target !== undefined,
+        targetIsFriend: friends.some((friend) => friend.username === username),
+        memberCount: activeGroupMembers.length,
+        pendingInvites: waiting.size,
+        targetIsMemberOrInvited: activeGroupMembers.some((member) => member.username === username) || waiting.has(username),
+      })
+      if (failure || !target) {
+        simulate('GROUP_INVITE', { group_id: activeGroupId, username }, { ok: false, error: { code: failure?.code ?? ErrorCode.NotFound } })
+        failures.push(`${target?.displayName ?? username}: ${describeError({ code: failure?.code ?? ErrorCode.NotFound, message: '' })}`)
+        continue
+      }
+      waiting.add(username)
+      simulate('GROUP_INVITE', { group_id: activeGroupId, username })
+      invited.push(target.displayName)
+      scheduleInviteAcceptance(activeGroupId, { username, displayName: target.displayName, online: target.online })
+    }
+    if (invited.length > 0) addToast(`Đã gửi lời mời nhóm tới ${invited.join(', ')}.`)
+    failures.forEach((text) => addToast(text, 'error'))
+    return invited.length > 0 ? { ok: true } : { ok: false, error: failures[0] }
   }
 
   function kickMember(member: GroupMember) {
     if (activeGroupId === null) return
-    removeMember(activeGroupId, member)
-    track('group_kick', { group_id: activeGroupId, username: member.username })
+    if (live) return serverGroups.kick(activeGroupId, member)
+    const group = groups.find((item) => item.groupId === activeGroupId)
+    const failure = groupKickError(currentUser.username, group?.owner ?? '', member.username, activeGroupMembers.map((item) => item.username))
+    if (failure) {
+      simulate('GROUP_KICK', { group_id: activeGroupId, username: member.username }, { ok: false, error: { code: failure.code } })
+      return addToast(describeError({ code: failure.code, message: '' }), 'error')
+    }
+    removeMember(activeGroupId, member, `${member.displayName} đã bị xóa khỏi nhóm`)
+    simulate('GROUP_KICK', { group_id: activeGroupId, username: member.username })
     addToast(`Đã xóa ${member.displayName} khỏi nhóm.`)
   }
 
   function leaveGroup() {
     if (activeConversation?.kind !== 'group') return
     const { groupId, title } = activeConversation
+    if (live) return serverGroups.leave(groupId, title)
     setGroups((current) => removeBy(current, (group) => group.groupId, groupId))
     leaveToTab('groups')
-    track('group_leave', { group_id: groupId })
+    simulate('GROUP_LEAVE', { group_id: groupId })
     addToast(`Đã rời nhóm ${title}.`)
-  }
-
-  function receiveGroupKicked(groupId: number) {
-    const group = groups.find((item) => item.groupId === groupId)
-    if (!group) return
-    setGroups((current) => removeBy(current, (item) => item.groupId, groupId))
-    leaveToTab('groups')
-    setKickedGroup(group)
-  }
-
-  function receiveGroupInvite(invite: GroupInvite) {
-    setInvites((current) => addUnique(current, invite, (item) => item.groupId))
-    addToast(`${invite.from} đã mời bạn vào ${invite.name}.`)
-  }
-
-  function receiveGroupJoined(groupId: number, user: GroupMember) {
-    setMembers((current) => ({ ...current, [groupId]: [...(current[groupId] ?? []), user] }))
-    if (conversations[groupKey(groupId)]) appendMessage(groupKey(groupId), systemMessage(`${user.displayName} đã vào nhóm`))
-  }
-
-  function receiveGroupLeft(groupId: number, user: GroupMember) {
-    removeMember(groupId, user)
-  }
-
-  function receiveGroupMessage(groupId: number, message: UserMessage) {
-    const key = groupKey(groupId)
-    patchConversation(key, (conversation) => ({
-      unread: activeKey === key ? 0 : conversation.unread + 1,
-      messages: [...conversation.messages, message],
-    }))
   }
 
   // ---- tin offline (protocol §5.6) ----------------------------------------
 
-  function receiveOfflineMessages(batches: OfflineBatch[], hasMore = false) {
-    let received = 0
-    setConversations((current) => {
-      const next = { ...current }
-      for (const { key, messages: incoming } of batches) {
-        const conversation = next[key]
-        if (!conversation) continue
-        const known = new Set(conversation.messages.map((message) => message.msgId))
-        const fresh = incoming.filter((message) => !known.has(message.msgId)) // khử trùng theo msg_id
-        received += fresh.length
-        next[key] = { ...conversation, unread: conversation.unread + fresh.length, messages: [...conversation.messages, ...fresh] }
-      }
-      return next
-    })
-    setOfflineCount((current) => current + received)
-    setOfflineHasMore(hasMore)
-  }
-
+  // Mở một cuộc trò chuyện = đã đọc các tin offline của nó: mock gửi OFFLINE_ACK, server (live) thì useServerChat đã ACK ngay khi nhận batch.
   function acknowledgeOffline(count: number) {
-    if (!count) return
+    if (!count || live) return
     const remaining = Math.max(0, offlineCount - count)
     setOfflineCount(remaining)
     if (remaining === 0) setOfflineHasMore(false)
-  }
-
-  // ---- sự kiện hệ thống --------------------------------------------------
-
-  function receiveKicked(reason: KickReason) {
-    if (reason === 'login_elsewhere') onKicked?.(reason)
-    else onDisconnected?.(reason)
-  }
-
-  function pushError(code: ErrorCodeValue) {
-    addToast(errorMessages[code] ?? 'Đã xảy ra lỗi.', 'error')
   }
 
   return {
@@ -583,7 +602,7 @@ export default function useChatPrototype(
       onlineUsers: presenceUsers.filter((user) => user.online), // mọi user đang online, không riêng bạn bè
       userDirectory: presenceUsers,
       relationOf,
-      live, // protocol chưa có hủy lời mời và chặn nên giao diện ẩn hai nút đó
+      live,
       groups: groupViews,
       invites,
       activeInviteId: activeInvite?.groupId ?? null,
@@ -612,28 +631,15 @@ export default function useChatPrototype(
       closeInfo: () => setInfoTarget(null),
       acceptFriend: live ? server.acceptFriend : acceptFriend,
       rejectFriend: live ? server.rejectFriend : rejectFriend,
-      receiveFriendRequest,
-      receiveFriendAccepted,
-      receiveFriendRejected,
-      cancelFriendRequest,
-      receiveFriendCancelled,
       setUserPresence,
       sendFriendRequest: live ? server.sendFriendRequest : sendFriendRequest,
+      searchUsers: live ? server.searchUsers : searchUsersMock,
       removeFriend: live ? server.removeFriend : removeFriend,
-      blockFriend,
       createGroup,
       inviteToGroup,
       kickMember,
       leaveGroup,
-      receiveGroupKicked,
-      receiveGroupInvite,
-      receiveGroupJoined,
-      receiveGroupLeft,
-      receiveGroupMessage,
-      receiveOfflineMessages,
       acknowledgeOffline,
-      receiveKicked,
-      pushError,
       clearKickedNotice: () => setKickedGroup(null),
       dismissToast,
     },

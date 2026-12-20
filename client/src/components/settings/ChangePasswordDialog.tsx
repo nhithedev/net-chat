@@ -11,12 +11,13 @@ type ChangePasswordDialogProps = {
   open: boolean
   loading?: boolean
   onClose: () => void
-  onSubmit: (values: Values) => PasswordChangeResult
+  onSubmit: (values: Values) => PasswordChangeResult | Promise<PasswordChangeResult>
 }
 
 const emptyValues: Values = { currentPassword: '', newPassword: '', confirmPassword: '' }
 
 const errorText = {
+  failed: 'Không đổi được mật khẩu lúc này.',
   wrong_password: 'Mật khẩu cũ chưa chính xác.',
   weak_password: `Mật khẩu mới cần ít nhất ${Limits.passwordMin} ký tự.`,
   mismatch: 'Mật khẩu nhập lại chưa khớp.',
@@ -31,6 +32,7 @@ export default function ChangePasswordDialog({ open, ...props }: ChangePasswordD
 function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordDialogProps, 'open'>) {
   const [values, setValues] = useState<Values>(emptyValues)
   const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
 
   function bind(key: keyof Values) {
     return {
@@ -40,10 +42,12 @@ function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordD
     }
   }
 
-  function submit() {
-    const result = onSubmit(values)
+  async function submit() {
+    setSending(true)
+    const result = await onSubmit(values)
+    setSending(false)
     if (result.ok) onClose()
-    else setError(errorText[result.code])
+    else setError(result.error ?? errorText[result.code])
   }
 
   return (
@@ -54,7 +58,7 @@ function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordD
       actions={
         <>
           <Button variant="ghost" onClick={onClose}>Hủy</Button>
-          <Button disabled={loading} onClick={submit}>Cập nhật</Button>
+          <Button disabled={loading || sending} onClick={() => void submit()}>Cập nhật</Button>
         </>
       }
     >

@@ -8,11 +8,10 @@ type FriendRequestCardProps = {
   outgoing?: boolean
   onAccept?: () => void
   onReject?: () => void
-  onCancel?: () => void
 }
 
-// protocol.md §5.3: pending_in/pending_out chỉ trả username; displayName do hook tra từ directory.
-export default function FriendRequestCard({ user, outgoing = false, onAccept, onReject, onCancel }: FriendRequestCardProps) {
+// protocol-v2.md mục 5.3: pending_in/pending_out chỉ trả username; displayName do hook tra từ directory.
+export default function FriendRequestCard({ user, outgoing = false, onAccept, onReject }: FriendRequestCardProps) {
   return (
     <ListRow
       avatar={<Avatar name={user.displayName} />}
@@ -20,11 +19,7 @@ export default function FriendRequestCard({ user, outgoing = false, onAccept, on
       subtitle={`@${user.username}`}
       trailing={
         outgoing ? (
-          onCancel ? (
-            <Button variant="outline" size="sm" onClick={onCancel}>Hủy lời mời</Button>
-          ) : (
-            <span className="subtle">Đang chờ</span>
-          )
+          <span className="subtle">Đang chờ</span>
         ) : (
           <div className="row" data-gap="1">
             <Button shape="icon" variant="ghost" icon="close" ariaLabel="Từ chối lời mời" onClick={onReject} />

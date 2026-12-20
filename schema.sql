@@ -1,4 +1,4 @@
--- Schema PostgreSQL cho ứng dụng chat. Xem spec.md và protocol.md.
+-- Schema PostgreSQL cho ứng dụng chat. Xem chuc-nang.md và protocol-v2.md.
 -- Thời gian dùng timestamptz; server đổi sang Unix epoch mili-giây khi gửi ra `ts`.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;

@@ -17,7 +17,6 @@ type FriendListProps = {
   onInfo: (friend: Friend) => void
   onAccept: (user: Friend) => void
   onReject: (user: Friend) => void
-  onCancel?: (user: Friend) => void
 }
 
 export default function FriendList({
@@ -31,7 +30,6 @@ export default function FriendList({
   onInfo,
   onAccept,
   onReject,
-  onCancel,
 }: FriendListProps) {
   if (view === 'online') return <OnlineList users={onlineUsers} isFriend={isFriend} onSelect={onInfo} />
 
@@ -50,7 +48,7 @@ export default function FriendList({
     return (
       <ul className="stack" data-gap="1">
         {pendingOut.map((user) => (
-          <FriendRequestCard key={user.username} user={user} outgoing onCancel={onCancel && (() => onCancel(user))} />
+          <FriendRequestCard key={user.username} user={user} outgoing />
         ))}
         {pendingOut.length === 0 && <EmptyState compact icon={null} text="Chưa gửi lời mời nào." />}
       </ul>

@@ -28,8 +28,9 @@ export default function useConnectionStatus({ onSessionExpired, onDisconnected, 
     const offStatus = api.onStatus(({ state, reason }) => {
       setStatus(state)
       // 'closed' khi đang đăng nhập = không khôi phục được phiên (token sai/hết hạn,
-      // quá 60 giây không kết nối lại được): về màn đăng nhập. Đóng chủ động bỏ qua.
-      if (state === 'closed' && reason !== 'client_closed') {
+      // quá 60 giây không kết nối lại được): về màn đăng nhập. Bỏ qua các lần đóng đã có đường xử lý
+      // riêng: đóng chủ động (client_closed), đăng xuất (logout), bị đá (kicked: màn hình lo qua EVT_KICKED).
+      if (state === 'closed' && reason !== 'client_closed' && reason !== 'logout' && reason !== 'kicked') {
         if (reason === 'token_invalid') callbacks.current.onSessionExpired?.()
         else callbacks.current.onDisconnected?.('timeout')
       }

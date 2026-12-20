@@ -1,4 +1,5 @@
-import type { Conversation, Friend, Group, GroupInvite, GroupMember, Toast } from '../types/domain'
+import type { Conversation, Friend, Group, GroupInvite, GroupMember, UserMessage } from '../types/domain'
+import { offlineBatches } from './rules.ts'
 
 // Dữ liệu mẫu cho user `demo`. Thay bằng dữ liệu server khi nối protocol.
 
@@ -12,22 +13,20 @@ function at(hour: number, minute: number, daysAgo = 0): number {
   return date.getTime()
 }
 
-const ago = (minutes: number) => Date.now() - minutes * 60 * 1000
-
 export const demoFriends: Friend[] = [
-  { username: 'thuha', displayName: 'Thu Hà', online: true, bio: 'Yêu sách, cà phê và những khu vườn yên tĩnh.' },
-  { username: 'minhan', displayName: 'Minh An', online: true, bio: 'Roaster và người thích những cuộc trò chuyện dài.' },
-  { username: 'binh', displayName: 'Bình Nguyễn', online: false, lastSeenAt: ago(95), bio: 'Đang ngoại tuyến.' },
+  { username: 'thuha', displayName: 'Thu Hà', online: true },
+  { username: 'minhan', displayName: 'Minh An', online: true },
+  { username: 'binh', displayName: 'Bình Nguyễn', online: false },
 ]
 
 export const userDirectory: Friend[] = [
   ...demoFriends,
-  { username: 'chi', displayName: 'Chi Lê', online: true, bio: 'Đọc sách và thiết kế.' },
-  { username: 'linh', displayName: 'Linh Phạm', online: true, bio: 'Thành viên mới của cộng đồng.' },
-  { username: 'nam', displayName: 'Nam Hoàng', online: false, lastSeenAt: ago(60 * 26), bio: 'Thích nhiếp ảnh đường phố.' },
-  { username: 'lan', displayName: 'Lan Vũ', online: true, bio: 'Đang học thiết kế sản phẩm.' },
-  { username: 'huy', displayName: 'Huy Trần', online: false, lastSeenAt: ago(7), bio: 'Yêu âm nhạc và công nghệ.' },
-  { username: 'mai', displayName: 'Mai Đỗ', online: true, bio: 'Thích đọc và viết mỗi ngày.' },
+  { username: 'chi', displayName: 'Chi Lê', online: true },
+  { username: 'linh', displayName: 'Linh Phạm', online: true },
+  { username: 'nam', displayName: 'Nam Hoàng', online: false },
+  { username: 'lan', displayName: 'Lan Vũ', online: true },
+  { username: 'huy', displayName: 'Huy Trần', online: false },
+  { username: 'mai', displayName: 'Mai Đỗ', online: true },
 ]
 
 export const demoPendingIn: Friend[] = [{ username: 'chi', displayName: 'Chi Lê', online: true }]
@@ -48,11 +47,6 @@ export const demoMembers: Record<number, GroupMember[]> = {
 
 export const demoInvites: GroupInvite[] = [
   { groupId: 3, name: 'Weekend Reading', from: 'Thu Hà', fromUsername: 'thuha' },
-]
-
-export const demoToasts: Toast[] = [
-  { id: 'friend-request-initial', kind: 'info', text: 'Chi Lê đã gửi lời mời kết bạn.' },
-  { id: 'group-invite-initial', kind: 'info', text: 'Thu Hà đã mời bạn vào Weekend Reading.' },
 ]
 
 export const demoConversations: Record<string, Conversation> = {
@@ -100,7 +94,7 @@ export const demoConversations: Record<string, Conversation> = {
     groupId: 1,
     title: 'Study Garden',
     peerStatus: 'ok',
-    unread: 2,
+    unread: 1,
     messages: [
       { msgId: 'system-1', system: true, text: 'Bình Nguyễn đã vào nhóm' },
       { msgId: 6, from: 'thuha', displayName: 'Thu Hà', text: 'Mọi người đọc tới chương ba chưa?', ts: at(8, 24), delivered: true },
@@ -121,4 +115,12 @@ export const demoConversations: Record<string, Conversation> = {
   },
 }
 
-export const demoOfflineCount = 137
+
+// Tin đến khi `demo` offline = các tin chưa đọc ở trên, giao theo batch như server (mục 5.6): batch đầu ≤ 100 tin, còn nữa thì `hasMore`.
+const offlinePending = Object.values(demoConversations).flatMap((conversation) => {
+  const incoming = conversation.messages.filter((message): message is UserMessage => !message.system && message.from !== 'demo')
+  return conversation.unread > 0 ? incoming.slice(-conversation.unread) : []
+})
+const offlineBatchList = offlineBatches(offlinePending)
+export const demoOfflineCount = offlineBatchList[0]?.length ?? 0
+export const demoOfflineHasMore = offlineBatchList.length > 1
