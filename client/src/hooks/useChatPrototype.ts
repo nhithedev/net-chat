@@ -629,7 +629,12 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       closeConversation,
       openInfo,
       closeInfo: () => setInfoTarget(null),
-      acceptFriend: live ? server.acceptFriend : acceptFriend,
+      acceptFriend: (user: Friend) => {
+        if (live) server.acceptFriend(user)
+        else acceptFriend(user)
+        // Chấp nhận lời mời cuối cùng thì về danh sách bạn để thấy người vừa kết bạn.
+        if (pendingIn.length <= 1) setFriendFilter('all')
+      },
       rejectFriend: live ? server.rejectFriend : rejectFriend,
       setUserPresence,
       sendFriendRequest: live ? server.sendFriendRequest : sendFriendRequest,

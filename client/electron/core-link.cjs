@@ -125,6 +125,8 @@ function createCoreLink({ command, args = [], logFile, onEvent, onStatus, onAudi
             writeFrame(K_CTRL, { cmd: 'set_session', token: data.token })
             delete data.token
             session = { username: data.username, display_name: data.display_name }
+          } else if (p.type === 'UPDATE_PROFILE' && session && typeof data.display_name === 'string') {
+            session = { ...session, display_name: data.display_name }
           } else if (p.type === 'LOGOUT') {
             session = null
             // Lệnh close xóa token ở lõi và đóng ngay, để màn đăng nhập kế tiếp
