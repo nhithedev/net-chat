@@ -75,7 +75,7 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 
 1. C→S `LOGOUT`.
 2. Server hủy `token`, trả `LOGOUT_RES ok`, rồi đóng kết nối TCP.
-3. Server báo `EVT_USER_OFFLINE` cho bạn bè và `EVT_PEER_DISCONNECTED` cho người đang chat 1-1 với user này.
+3. Server báo `EVT_USER_OFFLINE` cho bạn bè và `EVT_PEER_DISCONNECTED` cho người đang chat 1-1 với user này (kể cả chưa kết bạn). Giao diện ghi một dòng "… đã ngắt kết nối" vào chat 1-1 nếu nó đã có tin (cuộc trò chuyện còn trống thì bỏ qua); `EVT_CHAT_CLOSED` cũng ghi dòng "… đã dừng cuộc trò chuyện" theo cùng quy tắc. Chấm online của thành viên nhóm (và của người chưa kết bạn) cập nhật theo vòng hỏi `ONLINE_LIST`, không có event riêng.
 4. Main xóa `token` ở lõi, giao diện về màn đăng nhập; lõi không tự `RESUME` sau đăng xuất.
 
 ### 3.4 Xem danh sách người dùng online
@@ -105,7 +105,7 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 
 1. C→S `FRIEND_REMOVE` (`username`).
 2. Server xóa quan hệ (không phải bạn thì `ERR_NOT_FOUND`), trả `ok`, đẩy `EVT_FRIEND_REMOVED` cho bên kia nếu online.
-3. Từ lúc này `MSG_SEND` giữa hai người trả `ERR_NOT_FRIENDS`; lịch sử cũ giữ nguyên trong DB.
+3. Hai người vẫn nhắn được cho nhau (chat 1-1 không cần là bạn bè), giao diện chỉ đánh dấu "Chưa kết bạn"; lịch sử cũ giữ nguyên trong DB.
 
 ### 3.8 Danh sách bạn bè và trạng thái
 
@@ -117,7 +117,7 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 
 1. Chọn bạn: C→S `CHAT_OPEN` (`with`); server trả `history` (tối đa 50 tin, cũ đến mới). Giao diện giữ lịch sử đã tải trong bộ nhớ nên chuyển qua lại không mất tin.
 2. Gửi: C→S `MSG_SEND` (`to`, `text` ≤ 4000 byte).
-3. Server kiểm tra: nhắn cho chính mình hoặc `text` rỗng thì `ERR_BAD_REQUEST`; quá 4000 byte thì `ERR_TOO_LARGE`; người nhận không tồn tại thì `ERR_NOT_FOUND`; không phải bạn thì `ERR_NOT_FRIENDS`; quá 20 message/giây thì `ERR_RATE_LIMIT` (kiểm tra trước mọi điều trên).
+3. Server kiểm tra: nhắn cho chính mình hoặc `text` rỗng thì `ERR_BAD_REQUEST`; quá 4000 byte thì `ERR_TOO_LARGE`; người nhận không tồn tại thì `ERR_NOT_FOUND`; quá 20 message/giây thì `ERR_RATE_LIMIT` (kiểm tra trước mọi điều trên).
 4. Server lưu tin vào DB lấy `msg_id` tăng dần. Người nhận online thì đẩy `EVT_MSG` và trả `delivered: true`; không thì lưu chưa giao, trả `delivered: false` (3.16).
 5. Giao diện: hiển thị tin của mình ngay khi có response, đánh dấu "đã giao / chưa giao" theo `delivered`; tin mới tự cuộn xuống.
 
@@ -127,7 +127,7 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 |---|---|
 | Dừng một cuộc trò chuyện 1-1 (nút "Đóng cuộc trò chuyện" trong giao diện) | C→S `CHAT_CLOSE` (`with`). Nếu bên kia đang mở chat với mình thì nhận `EVT_CHAT_CLOSED`, và cuộc trò chuyện coi như dừng ở cả hai phía: gọi `CHAT_CLOSE` lần nữa không báo lại, và sau đó một bên rớt mạng thì bên kia không nhận `EVT_PEER_DISCONNECTED`. Kết nối TCP vẫn mở. |
 | Người dùng thoát hẳn | `LOGOUT` (3.3). |
-| Rớt mạng / tắt ứng dụng | Server thấy `recv` trả 0 hoặc lỗi, dọn fd, giữ phiên 60 giây (token chỉ còn dùng được 60 giây), báo `EVT_PEER_DISCONNECTED` cho bạn bè đang mở chat 1-1 với user này và `EVT_USER_OFFLINE` cho bạn bè. Log ghi dòng `CLOSE` với `tx_seq`, `rx_seq` để đối chiếu với bên kia (3.19). |
+| Rớt mạng / tắt ứng dụng | Server thấy `recv` trả 0 hoặc lỗi, dọn fd, giữ phiên 60 giây (token chỉ còn dùng được 60 giây), báo `EVT_PEER_DISCONNECTED` cho người đang mở chat 1-1 với user này, `EVT_USER_OFFLINE` cho bạn bè. Log ghi dòng `CLOSE` với `tx_seq`, `rx_seq` để đối chiếu với bên kia (3.19). |
 | Im lặng quá 60 giây | Server gửi `EVT_KICKED` (`timeout`) rồi đóng. Lõi tránh bằng `PING` theo chu kỳ, server trả `PONG`. |
 
 Khi kết nối đóng, lõi báo `STATUS reconnecting` và thử `RESUME` trong 60 giây (không thử lại khi đã `closed` vì `client_closed`, `logout`, `kicked`, `token_invalid`); giao diện hiện trạng thái kết nối tương ứng.
@@ -270,11 +270,11 @@ Thứ tự xây dựng: khung + `PING` → mã hóa + `HELLO` → log khung → 
 | Dừng server vài giây rồi bật lại khi đang chat | Banner "Đang khôi phục phiên..." rồi biến mất; danh sách và lịch sử tự làm mới; log có `CLOSE` rồi kết nối mới với `RESUME`. |
 | Rút mạng khi đang gửi | Hai bên ghi `CLOSE` với `tx_seq`/`rx_seq`; `merge.py` liệt kê khung không tới; sau đó `RESUME` thành công. |
 | Đăng nhập cùng tài khoản từ hai cửa sổ | Cửa sổ cũ nhận `EVT_KICKED`. |
-| Tắt ứng dụng khi đang chat 1-1 | Bên kia nhận `EVT_PEER_DISCONNECTED`, bạn bè nhận `EVT_USER_OFFLINE`. |
+| Tắt ứng dụng khi đang chat 1-1 | Bên kia nhận `EVT_PEER_DISCONNECTED` (cả khi chưa kết bạn), bạn bè nhận `EVT_USER_OFFLINE`. |
 | Reload renderer trong 60 giây | Không đứt TCP; giao diện lấy lại phiên từ main. |
 | Nhắn cho bạn offline, bạn đó đăng nhập | Nhận `EVT_OFFLINE_MSGS`, sau `OFFLINE_ACK` không nhận lại. |
 | Rớt mạng trước khi `OFFLINE_ACK` | Lần đăng nhập sau nhận lại tin. |
-| Nhắn cho người không phải bạn | `ERR_NOT_FRIENDS`. |
+| Nhắn cho người chưa kết bạn | Gửi được; giao diện hiện badge "Chưa kết bạn". |
 | `cd client && npm run test:contract && npm run check:activity` | Nhánh giả lập khớp bảng lỗi của protocol (`rules.test.ts`), ánh xạ lưu lượng → sự kiện khớp bảng (`activity.test.ts`), và bảng sự kiện khớp mọi dòng `net_log` của server (`activity_check.py --static`). |
 | Hai cửa sổ `--profile=1/2`, xuất log ở thẻ "Hoạt động" rồi `python3 tools/audit/activity_check.py server.log activity.json` | Không thiếu/thừa: mỗi dòng hoạt động của server về tài khoản ở cửa sổ đã xuất log có đúng một mục cùng `conn`, `msg_id`. |
 | Không phải owner gọi `GROUP_KICK` | `ERR_PERMISSION`. |

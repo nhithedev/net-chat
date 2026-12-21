@@ -92,11 +92,13 @@ export interface DmConversation extends ConversationBase {
   kind: 'dm'
   username: string
   online: boolean
+  isFriend?: boolean // suy ra từ danh sách bạn bè; false = hiện badge "Chưa kết bạn"
 }
 
 export interface GroupConversation extends ConversationBase {
   kind: 'group'
   groupId: number
+  memberCount?: number // số thành viên đã biết (kể cả mình), điền khi hiển thị
 }
 
 export interface GroupInviteConversation extends ConversationBase {
@@ -113,6 +115,9 @@ export interface ConversationSummary {
   ts?: number
   unread: number
   online?: boolean // chỉ có ở hội thoại 1-1
+  group?: true // nhóm chat
+  memberCount?: number // chỉ có ở nhóm: số thành viên đã biết, kể cả mình
+  isFriend?: boolean // chỉ có ở hội thoại 1-1
 }
 
 // Tên sự kiện lấy từ bảng duy nhất lib/activityEvents.json (khớp các dòng hoạt động của server, protocol-v2.md mục 9.6).
@@ -130,8 +135,9 @@ export interface ActivityLogEntry {
   detail?: LogDetail
 }
 
-export type Tab = 'messages' | 'friends' | 'groups'
-export type FriendFilter = 'all' | 'requests' | 'sent' | 'online'
+// messages = chat 1-1 và nhóm chung một danh sách; discover = người đang online trong hệ thống.
+export type Tab = 'messages' | 'friends' | 'discover'
+export type FriendFilter = 'all' | 'requests' | 'sent'
 export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'restored' | 'closed'
 
 export interface Toast {

@@ -49,13 +49,12 @@ export function searchDirectory<T extends { username: string; displayName: strin
   return { users: matches.slice(offset, offset + limit), total: matches.length }
 }
 
-/** MSG_SEND, theo thứ tự của server: rỗng/quá dài/người nhận → BAD_REQUEST, TOO_LARGE, NOT_FOUND, NOT_FRIENDS. */
-export function messageError(text: string, peer: { exists: boolean; isFriend: boolean }): Failure | null {
+/** MSG_SEND, theo thứ tự của server: rỗng/quá dài/người nhận → BAD_REQUEST, TOO_LARGE, NOT_FOUND. Không cần là bạn bè. */
+export function messageError(text: string, peer: { exists: boolean }): Failure | null {
   const bytes = new TextEncoder().encode(text).length
   if (bytes > TEXT_MAX_BYTES) return fail(ErrorCode.TooLarge)
   if (bytes === 0) return fail(ErrorCode.BadRequest)
   if (!peer.exists) return fail(ErrorCode.NotFound)
-  if (!peer.isFriend) return fail(ErrorCode.NotFriends)
   return null
 }
 

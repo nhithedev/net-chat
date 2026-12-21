@@ -35,7 +35,6 @@ type Deps = {
   showConversation: (key: string) => void
   clearActive: () => void
   leaveToTab: (tab: Tab) => void
-  setTab: (tab: Tab) => void
   addToast: (text: string, kind?: Toast['kind']) => void
 }
 
@@ -209,7 +208,6 @@ export default function useServerGroups(deps: Deps) {
     res.data.members.forEach((member) => names.current.set(member.username, member.display_name))
     setInvites((current) => removeBy(current, (item) => item.groupId, invite.groupId))
     addGroupLocally({ groupId: invite.groupId, name: invite.name, owner: invite.fromUsername }, res.data.members.map(toMember), `${me.displayName} đã vào nhóm`)
-    deps.setTab('groups')
     addToast(`Đã tham gia nhóm ${invite.name}.`)
     void loadGroups() // người mời chưa chắc là owner: lấy lại owner thật
     void loadHistory(invite.groupId)
@@ -272,7 +270,7 @@ export default function useServerGroups(deps: Deps) {
     const res = await request('GROUP_LEAVE', { group_id: groupId })
     if (!res.ok) return fail(res.error)
     dropGroup(groupId)
-    deps.leaveToTab('groups')
+    deps.leaveToTab('messages')
     addToast(`Đã rời nhóm ${title}.`)
   }
 
@@ -344,7 +342,7 @@ export default function useServerGroups(deps: Deps) {
       }
       case 'EVT_GROUP_KICKED': {
         const group = deps.groups.find((item) => item.groupId === groupId)
-        if (deps.activeKey === key) deps.leaveToTab('groups')
+        if (deps.activeKey === key) deps.leaveToTab('messages')
         dropGroup(groupId)
         deps.setKickedGroup(group ?? { groupId, name: `Nhóm ${groupId}`, owner: '' })
         break
@@ -352,6 +350,7 @@ export default function useServerGroups(deps: Deps) {
       case 'EVT_GROUP_MSG':
         receiveMessage(data as WireMessage & { group_id: number })
         break
+
     }
   }
 

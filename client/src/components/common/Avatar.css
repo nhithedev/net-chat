@@ -29,6 +29,23 @@
   object-fit: cover;
 }
 
+.avatar__extra {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 2px solid var(--bg-surface);
+  border-radius: var(--radius-pill);
+  background: var(--accent-strong);
+  padding: 0 4px;
+  color: var(--bg-surface);
+  font: 700 10px/1 var(--font);
+  white-space: nowrap;
+}
+
 .avatar__status {
   --size: 11px;
   position: absolute;

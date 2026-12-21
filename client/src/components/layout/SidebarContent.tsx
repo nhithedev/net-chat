@@ -1,17 +1,10 @@
 import { useChat } from '../../hooks/ChatContext'
 import { matchesQuery } from '../../lib/list'
-import type { Tab } from '../../types/domain'
 import ConversationList from '../chat/ConversationList'
 import EmptyState from '../common/EmptyState'
 import FriendList from '../friends/FriendList'
 import FriendsShortcut from '../friends/FriendsShortcut'
-import GroupList from '../groups/GroupList'
-
-const emptyContent: Record<Tab, { title: string; text: string }> = {
-  messages: { title: 'Chưa có cuộc trò chuyện', text: 'Chọn một người bạn để bắt đầu nhắn tin.' },
-  friends: { title: 'Chưa có bạn bè', text: 'Thêm bạn để cùng trò chuyện.' },
-  groups: { title: 'Chưa tham gia nhóm', text: 'Tạo nhóm hoặc chấp nhận một lời mời.' },
-}
+import OnlineList from '../friends/OnlineList'
 
 // Chọn danh sách theo tab (F-UI-2), lọc theo tên khi có từ khóa; tab rỗng thì hiện trạng thái rỗng.
 export default function SidebarContent() {
@@ -22,12 +15,26 @@ export default function SidebarContent() {
 
   const noResults = <EmptyState compact title="Không tìm thấy" text={`Không có kết quả cho “${query}”.`} />
 
-  if (state.tab === 'friends' && (state.friends.length || state.pendingIn.length || state.pendingOut.length || state.onlineUsers.length)) {
+  if (state.tab === 'discover') {
+    const onlineUsers = byName(state.onlineUsers)
+    if (query && onlineUsers.length === 0) return noResults
+    return (
+      <OnlineList
+        users={onlineUsers}
+        isFriend={(username) => state.relationOf(username) === 'friend'}
+        onSelect={actions.openFriendInfo}
+      />
+    )
+  }
+
+  if (state.tab === 'friends') {
+    if (!state.friends.length && !state.pendingIn.length && !state.pendingOut.length) {
+      return <EmptyState compact title="Chưa có bạn bè" text="Thêm bạn để cùng trò chuyện." />
+    }
     const friends = byName(state.friends)
     const pendingIn = byName(state.pendingIn)
     const pendingOut = byName(state.pendingOut)
-    const onlineUsers = byName(state.onlineUsers)
-    const shown = { all: friends, requests: pendingIn, sent: pendingOut, online: onlineUsers }[state.friendFilter]
+    const shown = { all: friends, requests: pendingIn, sent: pendingOut }[state.friendFilter]
     if (query && shown.length === 0) return noResults
     return (
       <FriendList
@@ -35,8 +42,6 @@ export default function SidebarContent() {
         friends={friends}
         pendingIn={pendingIn}
         pendingOut={pendingOut}
-        onlineUsers={onlineUsers}
-        isFriend={(username) => state.relationOf(username) === 'friend'}
         onMessage={actions.openFriend}
         onInfo={actions.openFriendInfo}
         onAccept={actions.acceptFriend}
@@ -45,26 +50,28 @@ export default function SidebarContent() {
     )
   }
 
-  if (state.tab === 'groups' && (state.groups.length || state.invites.length)) {
-    const groups = state.groups.filter((group) => matchesQuery(query, group.name))
+  if (state.conversations.length || state.invites.length) {
+    const conversations = state.conversations.filter((item) => matchesQuery(query, item.name))
     const invites = state.invites.filter((invite) => matchesQuery(query, invite.name))
-    if (query && groups.length + invites.length === 0) return noResults
+    if (query && conversations.length + invites.length === 0) return noResults
     return (
-      <GroupList
-        groups={groups}
+      <ConversationList
+        conversations={conversations}
         invites={invites}
+        activeKey={state.activeKey}
         activeInviteId={state.activeInviteId}
-        onSelect={actions.openGroup}
+        onSelect={actions.openConversation}
         onSelectInvite={actions.openGroupInvite}
       />
     )
   }
 
-  if (state.tab === 'messages' && state.conversations.length) {
-    const conversations = state.conversations.filter((item) => matchesQuery(query, item.name))
-    if (query && conversations.length === 0) return noResults
-    return <ConversationList conversations={conversations} activeKey={state.activeKey} onSelect={actions.openConversation} />
-  }
-
-  return <EmptyState compact {...emptyContent[state.tab]} action={state.tab === 'messages' ? <FriendsShortcut /> : undefined} />
+  return (
+    <EmptyState
+      compact
+      title="Chưa có cuộc trò chuyện"
+      text="Chọn một người bạn hoặc tạo nhóm để bắt đầu nhắn tin."
+      action={<FriendsShortcut />}
+    />
+  )
 }

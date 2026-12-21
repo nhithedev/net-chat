@@ -219,10 +219,25 @@ void chat_on_login(store_user_t *u)
     store_friends_each(u->username, notify_friend_cb, &x);
 }
 
+/* Người không phải bạn bè nhưng đang mở chat 1-1 với `ud` (bạn bè đã xử lý ở notify_friend_cb và
+ * đã bị xóa chat_with, nên còn khớp ở đây thì chắc chắn không phải bạn). Chỉ nhận PEER_DISCONNECTED,
+ * không nhận USER_OFFLINE: người lạ không theo dõi trạng thái online của nhau. */
+static void notify_stranger_cb(const char *username, const char *display_name, void *ud)
+{
+    (void)display_name;
+    const store_user_t *me = ud;
+    store_user_t *u = store_user_find(username);
+    if (u == me || !store_user_online(u) || strcmp(u->chat_with, me->username) != 0)
+        return;
+    push_user(u, "EVT_PEER_DISCONNECTED", me->username, NULL);
+    u->chat_with[0] = '\0';
+}
+
 void chat_on_disconnect(store_user_t *u)
 {
     struct notify_ctx x = { .me = u, .login = false };
     store_friends_each(u->username, notify_friend_cb, &x);
+    store_online_each(notify_stranger_cb, u);   /* phải sau vòng bạn bè: dựa vào chat_with đã xóa */
     u->chat_with[0] = '\0';
 }
 
@@ -322,7 +337,7 @@ static void handle_msg_send(net_conn_t *c, const msg_request_t *req)
     }
     if (!chat_check_text(c, req, text))
         return;
-    store_user_t *peer = chat_friend(c, req, to);
+    store_user_t *peer = chat_find_user(c, req, to);   /* nhắn được cho cả người chưa kết bạn */
     if (!peer)
         return;
 
@@ -354,7 +369,7 @@ static void handle_chat_open(net_conn_t *c, const msg_request_t *req)
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
-    if (!chat_friend(c, req, with))
+    if (!chat_find_user(c, req, with))
         return;
 
     /* Chuyển sang người khác chỉ là mở lại với người mới (protocol 5.4). */

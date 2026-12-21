@@ -1,23 +1,29 @@
 import type { Conversation } from '../../types/domain'
 import Avatar from '../common/Avatar'
 import Button from '../common/Button'
+import RelationBadge from '../common/RelationBadge'
 
 type ChatHeaderProps = {
   title: string
   subtitle?: string
   online?: boolean
+  extraMembers?: number // nhóm: số thành viên khác mình, hiện trên avatar
+  notFriend?: boolean // chat 1-1 với người chưa kết bạn
   kind: Conversation['kind']
   onInfo: () => void
   onClose: () => void
 }
 
-export default function ChatHeader({ title, subtitle, online, kind, onInfo, onClose }: ChatHeaderProps) {
+export default function ChatHeader({ title, subtitle, online, extraMembers, notFriend, kind, onInfo, onClose }: ChatHeaderProps) {
   const infoLabel = kind === 'group' ? 'Thông tin nhóm' : 'Thông tin người dùng'
   return (
     <header className="chat-header row">
-      <Avatar name={title} online={online} />
+      <Avatar name={title} online={online} extra={extraMembers} />
       <div className="grow">
-        <h2 className="truncate">{title}</h2>
+        <div className="row" data-gap="2">
+          <h2 className="truncate">{title}</h2>
+          {notFriend && <RelationBadge isFriend={false} />}
+        </div>
         {subtitle ? (
           <p className="subtle truncate">{subtitle}</p>
         ) : (

@@ -30,7 +30,7 @@ bool chat_get_user(const msg_request_t *req, const char *key, char *out);
 bool chat_check_text(net_conn_t *c, const msg_request_t *req, const char *text);
 
 /* Tìm user `name` (-> ERR_NOT_FOUND) / bạn của người gửi (-> ERR_NOT_FRIENDS). Không được thì
- * đã trả lỗi và trả NULL. */
+ * đã trả lỗi và trả NULL. Chat 1-1 chỉ cần chat_find_user; chat_friend dành cho GROUP_INVITE. */
 store_user_t *chat_find_user(net_conn_t *c, const msg_request_t *req, const char *name);
 store_user_t *chat_friend(net_conn_t *c, const msg_request_t *req, const char *name);
 
@@ -63,7 +63,7 @@ void chat_on_login(store_user_t *u);
 
 /*
  * Kết nối đã xác thực của u vừa đóng: EVT_USER_OFFLINE cho bạn bè đang online,
- * EVT_PEER_DISCONNECTED cho ai đang mở chat 1-1 với u.
+ * EVT_PEER_DISCONNECTED cho ai đang mở chat 1-1 với u (kể cả người chưa kết bạn).
  */
 void chat_on_disconnect(store_user_t *u);
 

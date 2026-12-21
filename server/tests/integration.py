@@ -789,10 +789,19 @@ class FriendChatTest(ChatCase):
         self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 0)
         self.assertEqual(self.event(self.cb, "EVT_FRIEND_REMOVED")["username"], self.a)
         self.assertEqual(self.code(self.ca, "FRIEND_REMOVE", username=self.b), 7)
-        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 0)  # hủy kết bạn không chặn nhắn tin
+
+    def test_chat_with_stranger(self):
+        # Chưa kết bạn vẫn nhắn và mở lịch sử được; người không tồn tại thì NOT_FOUND.
+        sent = self.call(self.ca, "MSG_SEND", to=self.b, text="chào người lạ")["data"]
+        self.assertTrue(sent["delivered"])
+        self.assertEqual(self.event(self.cb, "EVT_MSG")["text"], "chào người lạ")
+        history = self.call(self.cb, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
+        self.assertEqual([m["msg_id"] for m in history], [sent["msg_id"]])
+        self.assertEqual(self.code(self.ca, "MSG_SEND", to="khong_ton_tai", text="hi"), 7)
+        self.assertEqual(self.code(self.ca, "CHAT_OPEN", **{"with": "khong_ton_tai"}), 7)
 
     def test_chat_online_and_history(self):
-        self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="hi"), 4)
         self.befriend()
         sent = self.call(self.ca, "MSG_SEND", to=self.b, text="xin chào")["data"]
         self.assertTrue(sent["delivered"])
@@ -810,6 +819,20 @@ class FriendChatTest(ChatCase):
         again = self.login(self.b, register=False)
         history = self.call(again, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
         self.assertEqual(history[-1]["text"], "sau")
+
+    def test_stranger_peer_disconnected(self):
+        # Không phải bạn: không có EVT_USER_OFFLINE, nhưng đang mở chat với nhau thì vẫn biết bên kia rớt.
+        self.call(self.ca, "CHAT_OPEN", **{"with": self.b})
+        self.call(self.cb, "CHAT_OPEN", **{"with": self.a})
+        self.call(self.cb, "LOGOUT")
+        self.assertEqual(self.event(self.ca, "EVT_PEER_DISCONNECTED")["username"], self.b)
+        self.assertEqual([m for m in self.ca.events if m["type"] == "EVT_USER_OFFLINE"], [])
+
+    def test_stranger_not_chatting_gets_nothing(self):
+        # Chưa mở chat với nhau thì người lạ không nhận event nào khi bên kia rớt.
+        self.call(self.cb, "LOGOUT")
+        self.call(self.ca, "FRIEND_LIST")
+        self.assertEqual([m["type"] for m in self.ca.events if m["type"] != "EVT_OFFLINE_MSGS"], [])
 
     def sync(self, c):
         """Một request chạy xong thì mọi event server đã xếp trước đó cho c cũng đã tới."""

@@ -37,7 +37,11 @@ export default function ConversationInfoDialog({ currentUser, onInvite }: Conver
 
   const friend =
     state.friends.find((item) => item.username === target.username) ??
-    state.userDirectory.find((item) => item.username === target.username)
+    state.userDirectory.find((item) => item.username === target.username) ??
+    // Người chưa kết bạn và đang offline: không có trong danh sách bạn hay người online, lấy từ cuộc chat đang mở.
+    (state.activeConversation?.kind === 'dm' && state.activeConversation.username === target.username
+      ? { username: target.username, displayName: state.activeConversation.title, online: state.activeConversation.online }
+      : undefined)
   if (!friend) return null
 
   return (

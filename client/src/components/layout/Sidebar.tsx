@@ -35,7 +35,7 @@ export default function Sidebar({ user, online, onSettings, onAddFriend, onCreat
       </header>
       <SidebarTabs
         active={state.tab}
-        unread={{ messages: unreadMessages, friends: state.pendingIn.length, groups: state.invites.length }}
+        unread={{ messages: unreadMessages + state.invites.length, friends: state.pendingIn.length, discover: 0 }}
         onChange={actions.setTab}
       />
       <div className="sidebar__search row" data-gap="2">
@@ -50,12 +50,12 @@ export default function Sidebar({ user, online, onSettings, onAddFriend, onCreat
         {state.tab === 'friends' && (
           <FriendFilterMenu
             active={state.friendFilter}
-            counts={{ requests: state.pendingIn.length, sent: state.pendingOut.length, online: state.onlineUsers.length }}
+            counts={{ requests: state.pendingIn.length, sent: state.pendingOut.length }}
             onChange={actions.setFriendFilter}
           />
         )}
         {state.tab === 'friends' && <Button shape="pill" onClick={onAddFriend}>+ Thêm bạn</Button>}
-        {state.tab === 'groups' && <Button shape="pill" onClick={onCreateGroup}>+ Tạo nhóm</Button>}
+        {state.tab === 'messages' && <Button shape="pill" onClick={onCreateGroup}>+ Tạo nhóm</Button>}
       </div>
       <div className="sidebar__content">
         <SidebarContent />

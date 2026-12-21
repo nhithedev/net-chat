@@ -4,15 +4,12 @@ import Button from '../common/Button'
 import EmptyState from '../common/EmptyState'
 import ListRow from '../common/ListRow'
 import FriendRequestCard from './FriendRequestCard'
-import OnlineList from './OnlineList'
 
 type FriendListProps = {
   view: FriendFilter
   friends: Friend[]
   pendingIn: Friend[]
   pendingOut: Friend[]
-  onlineUsers: Friend[]
-  isFriend: (username: string) => boolean
   onMessage: (friend: Friend) => void
   onInfo: (friend: Friend) => void
   onAccept: (user: Friend) => void
@@ -24,15 +21,11 @@ export default function FriendList({
   friends,
   pendingIn,
   pendingOut,
-  onlineUsers,
-  isFriend,
   onMessage,
   onInfo,
   onAccept,
   onReject,
 }: FriendListProps) {
-  if (view === 'online') return <OnlineList users={onlineUsers} isFriend={isFriend} onSelect={onInfo} />
-
   if (view === 'requests') {
     return (
       <ul className="stack" data-gap="1">

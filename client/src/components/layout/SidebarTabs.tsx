@@ -4,7 +4,7 @@ import Badge from '../common/Badge'
 const tabs: Array<[Tab, string]> = [
   ['messages', 'Tin nhắn'],
   ['friends', 'Bạn bè'],
-  ['groups', 'Nhóm'],
+  ['discover', 'Khám phá'],
 ]
 
 type SidebarTabsProps = {

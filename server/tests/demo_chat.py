@@ -125,9 +125,10 @@ def main():
     names = [u["username"] for u in r["data"]["users"]]
     check(an_name in names and binh_name in names, "cả hai đều có trong danh sách online")
 
-    print("\n--- 3. Chưa là bạn thì không nhắn được ---")
+    print("\n--- 3. Chưa là bạn vẫn nhắn được ---")
     r = an.request("MSG_SEND", {"to": binh_name, "text": "chào"})
-    check(not r["ok"] and r["error"]["code"] == 4, "ERR_NOT_FRIENDS (4)")
+    check(r["ok"], "nhắn cho người chưa kết bạn thành công")
+    binh.expect_event("EVT_MSG")
 
     print("\n--- 4. Kết bạn ---")
     check(an.request("FRIEND_REQUEST", {"to": binh_name})["ok"], "An gửi lời mời")

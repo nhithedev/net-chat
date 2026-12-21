@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "lint": "oxlint",
-    "test:contract": "node --experimental-strip-types --no-warnings --test tests/contract/activity.test.ts tests/contract/rules.test.ts",
+    "test:contract": "node --experimental-strip-types --no-warnings --test tests/contract/activity.test.ts tests/contract/rules.test.ts tests/contract/list.test.ts",
     "check:activity": "python ../tools/audit/activity_check.py --static",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

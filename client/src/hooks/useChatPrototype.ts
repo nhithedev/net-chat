@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { addUnique, removeBy } from '../lib/list'
+import { withNotice } from '../lib/notice'
 import {
   demoConversations,
   demoFriends,
@@ -102,7 +103,8 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
   const hasDemoData = !live && currentUser.username === 'demo'
   const demo = <T,>(value: T, empty: T) => (hasDemoData ? value : empty)
 
-  const [tab, setTab] = useState<Tab>('messages')
+  const [tab, setTabState] = useState<Tab>('messages')
+  const tabRef = useRef<Tab>('messages')
   const [search, setSearch] = useState('')
   const [friendFilter, setFriendFilter] = useState<FriendFilter>('all')
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -131,6 +133,21 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     presenceUsers.find((user) => user.username === username)?.online ??
     fallback
 
+  // Ô tìm kiếm áp dụng cho từng tab: đổi tab (kể cả do mở chat từ tab khác) thì xóa từ khóa, nếu không tab đích
+  // bị lọc bởi từ khóa của tab cũ. Ở lại cùng tab thì giữ từ khóa để chọn tiếp kết quả khác.
+  function setTab(next: Tab) {
+    if (tabRef.current !== next) setSearch('')
+    tabRef.current = next
+    setTabState(next)
+  }
+
+  const relationOf = (username: string): Relation => {
+    if (friends.some((user) => user.username === username)) return 'friend'
+    if (pendingOut.some((user) => user.username === username)) return 'pending_out'
+    if (pendingIn.some((user) => user.username === username)) return 'pending_in'
+    return 'none'
+  }
+
   const showConversation = (key: string) => {
     setActiveInvite(null)
     setActiveKey(key)
@@ -153,7 +170,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     setOfflineHasMore,
     groupTitle: (groupId) => groups.find((group) => group.groupId === groupId)?.name ?? `Nhóm ${groupId}`,
     showConversation,
-    hideConversation: (key) => setActiveKey((current) => (current === key ? null : current)),
     closeInfo: () => setInfoTarget(null),
     addToast,
   })
@@ -177,7 +193,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       setActiveInvite(null)
     },
     leaveToTab: (next) => leaveToTab(next),
-    setTab,
     addToast,
   })
 
@@ -190,9 +205,10 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
   const baseConversation = inviteConversation ?? storedConversation
   let activeConversation: Conversation | null = baseConversation
   if (baseConversation?.kind === 'group') {
-    activeConversation = { ...baseConversation, subtitle: `${members[baseConversation.groupId]?.length ?? 0} thành viên` }
+    const memberCount = members[baseConversation.groupId]?.length ?? 0
+    activeConversation = { ...baseConversation, subtitle: `${memberCount} thành viên`, memberCount }
   } else if (baseConversation?.kind === 'dm') {
-    activeConversation = { ...baseConversation, online: isOnline(baseConversation.username, baseConversation.online) }
+    activeConversation = { ...baseConversation, online: isOnline(baseConversation.username, baseConversation.online), isFriend: relationOf(baseConversation.username) === 'friend' }
   }
 
   const groupViews: GroupView[] = groups.map((group) => ({
@@ -200,26 +216,44 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     memberCount: members[group.groupId]?.length ?? 0,
   }))
 
-  const conversationList: ConversationSummary[] = Object.values(conversations).map((conversation) => {
-    const last = lastUserMessage(conversation)
-    return {
-      key: conversation.key,
-      name: conversation.title,
-      preview: last?.text || 'Chưa có tin nhắn',
-      ts: last?.ts,
-      unread: conversation.unread,
-      online: conversation.kind === 'dm' ? isOnline(conversation.username, conversation.online) : undefined,
-    }
-  })
+  // Chat 1-1 và nhóm chung một danh sách. Server thật chỉ có "cuộc trò chuyện" của nhóm sau khi mở nó hoặc nhận tin,
+  // nên nhóm đã vào mà chưa có thì thêm từ danh sách nhóm. Mới nhất lên đầu; chưa có tin thì xuống cuối, xếp theo tên.
+  const conversationList = [
+    ...Object.values(conversations).map((conversation): ConversationSummary => {
+      const last = lastUserMessage(conversation)
+      return {
+        key: conversation.key,
+        name: conversation.title,
+        preview: last?.text || 'Chưa có tin nhắn',
+        ts: last?.ts,
+        unread: conversation.unread,
+        online: conversation.kind === 'dm' ? isOnline(conversation.username, conversation.online) : undefined,
+        isFriend: conversation.kind === 'dm' ? relationOf(conversation.username) === 'friend' : undefined,
+        group: conversation.kind === 'group' || undefined,
+        memberCount: conversation.kind === 'group' ? members[conversation.groupId]?.length : undefined,
+      }
+    }),
+    ...groups
+      .filter((group) => !conversations[groupKey(group.groupId)])
+      .map((group): ConversationSummary => ({ key: groupKey(group.groupId), name: group.name, preview: 'Chưa có tin nhắn', unread: 0, group: true, memberCount: members[group.groupId]?.length })),
+  ].sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0) || a.name.localeCompare(b.name, 'vi'))
+
+  // Chấm online của thành viên nhóm lấy từ danh sách người online (vòng hỏi ONLINE_LIST), không có event riêng cho nhóm.
+  // Server chỉ gửi EVT_USER_ONLINE/OFFLINE cho bạn bè nên không dựa vào đó được.
+  const membersView: Record<number, GroupMember[]> = live
+    ? Object.fromEntries(
+        Object.entries(members).map(([id, list]) => [
+          id,
+          list.map((member) => ({
+            ...member,
+            online: member.username === currentUser.username || presenceUsers.some((user) => user.username === member.username && user.online),
+          })),
+        ]),
+      )
+    : members
 
   const activeGroupId = activeConversation?.kind === 'group' ? activeConversation.groupId : null
   const activeGroupMembers = activeGroupId ? members[activeGroupId] ?? [] : []
-  const relationOf = (username: string): Relation => {
-    if (friends.some((user) => user.username === username)) return 'friend'
-    if (pendingOut.some((user) => user.username === username)) return 'pending_out'
-    if (pendingIn.some((user) => user.username === username)) return 'pending_in'
-    return 'none'
-  }
 
   // Server chỉ cho mời bạn bè (ERR_NOT_FRIENDS): chỉ liệt kê bạn bè chưa ở trong nhóm, cả người đang offline.
   const inviteCandidates = friends
@@ -240,10 +274,8 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     patchConversation(key, (conversation) => ({ messages: [...conversation.messages, message] }))
   }
 
-  // Người dùng chuyển tab: ô tìm kiếm áp dụng cho từng tab nên xóa từ khóa.
   function changeTab(next: Tab) {
     setTab(next)
-    setSearch('')
   }
 
   function leaveToTab(next: Tab) {
@@ -252,11 +284,9 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     setTab(next)
   }
 
-  // Rời danh sách bạn bè sau khi hủy kết bạn/chặn; chỉ đóng chat nếu đang chat với chính người đó.
-  function afterFriendRemoved(username: string) {
+  // Hủy kết bạn: đóng popup thông tin; cuộc chat (nếu có) giữ nguyên vì vẫn nhắn được.
+  function afterFriendRemoved() {
     setInfoTarget(null)
-    setTab('friends')
-    if (activeKey === dmKey(username)) setActiveKey(null)
   }
 
   function openConversationKey(key: string, seed?: Conversation) {
@@ -274,6 +304,8 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
   // ---- hội thoại ---------------------------------------------------------
 
   function openConversation(item: ConversationSummary) {
+    const group = groups.find((entry) => groupKey(entry.groupId) === item.key)
+    if (group && !conversations[item.key]) return openGroup(group) // nhóm chưa có cuộc trò chuyện: tạo khi mở
     if (live && (server.openDm(item.key) || serverGroups.openByKey(item.key))) return
     openConversationKey(item.key)
   }
@@ -319,7 +351,7 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     setActiveInvite(invite)
     setActiveKey(`invite:${invite.groupId}`)
     setInfoTarget(null)
-    setTab('groups')
+    setTab('messages')
   }
 
   function closeConversation() {
@@ -359,7 +391,7 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       }))
     window.setTimeout(() => {
       if (conversation.kind === 'dm') {
-        const failure = messageError(text, { exists: true, isFriend: friends.some((friend) => friend.username === conversation.username) })
+        const failure = messageError(text, { exists: true })
         if (failure) {
           resolve({ sending: false, failed: true })
           return addToast(describeError({ code: failure.code, message: '' }), 'error')
@@ -395,6 +427,8 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     setPresenceUsers(setOnline)
     setFriends(setOnline)
     const user = presenceUsers.find((item) => item.username === username)
+    // Như EVT_PEER_DISCONNECTED: ghi một dòng vào chat 1-1 nếu đã có tin.
+    if (!online && user) patchConversation(dmKey(username), (conversation) => withNotice(conversation, `${user.displayName} đã ngắt kết nối`))
     // EVT_USER_ONLINE chỉ gửi cho bạn bè (protocol-v2.md mục 5.2).
     if (online && user && friends.some((friend) => friend.username === username)) addToast(`${user.displayName} đang online.`)
   }
@@ -429,7 +463,7 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
 
   function removeFriend(friend: Friend) {
     setFriends((current) => removeBy(current, (item) => item.username, friend.username))
-    afterFriendRemoved(friend.username)
+    afterFriendRemoved()
     simulate('FRIEND_REMOVE', { username: friend.username })
     addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
   }
@@ -484,7 +518,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       `${currentUser.displayName} đã vào nhóm`,
     )
     setInvites((current) => removeBy(current, (item) => item.groupId, invite.groupId))
-    setTab('groups')
     simulate('GROUP_ACCEPT', { group_id: invite.groupId })
     addToast(`Đã tham gia nhóm ${invite.name}.`)
   }
@@ -572,7 +605,7 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     const { groupId, title } = activeConversation
     if (live) return serverGroups.leave(groupId, title)
     setGroups((current) => removeBy(current, (group) => group.groupId, groupId))
-    leaveToTab('groups')
+    leaveToTab('messages')
     simulate('GROUP_LEAVE', { group_id: groupId })
     addToast(`Đã rời nhóm ${title}.`)
   }
@@ -606,7 +639,7 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       groups: groupViews,
       invites,
       activeInviteId: activeInvite?.groupId ?? null,
-      members,
+      members: membersView,
       inviteCandidates,
       groupFull: activeGroupMembers.length >= Limits.groupMembersMax,
       kickedGroup,

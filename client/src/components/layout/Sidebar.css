@@ -68,10 +68,20 @@
 }
 
 .sidebar__search {
+  --control-height: 44px; /* cùng chiều cao với ô nhập (.field__control) */
   position: relative;
   z-index: 12;
   align-items: flex-end;
   padding: 0 14px 12px;
+}
+
+/* Nút cạnh ô tìm kiếm cao bằng ô (mặc định nút 40px, ô 44px). */
+.sidebar__search .btn {
+  min-height: var(--control-height);
+}
+
+.sidebar__search .btn[data-shape='icon'] {
+  width: var(--control-height);
 }
 
 .sidebar__content {
@@ -84,6 +94,7 @@
 /* Menu lọc bạn bè: mở khi hover/focus. */
 .filter-menu {
   position: relative;
+  display: flex; /* khối inline-flex của nút trong div thường bị thừa chiều cao theo dòng chữ */
 }
 
 .filter-menu__dropdown {

@@ -63,12 +63,11 @@ test('mục 5.2 USER_SEARCH: tham số sai = BAD_REQUEST', () => {
   assert.equal(code(userSearchError('', 20, 1.5)), ERR.BadRequest)
 })
 
-const friend = { exists: true, isFriend: true }
-test('mục 5.4 MSG_SEND: thứ tự kiểm tra rỗng/quá dài/không tồn tại/không phải bạn', () => {
-  assert.equal(code(messageError('x'.repeat(TEXT_MAX_BYTES + 1), { exists: false, isFriend: false })), ERR.TooLarge) // TOO_LARGE trước NOT_FOUND
-  assert.equal(code(messageError('', { exists: false, isFriend: false })), ERR.BadRequest) // rỗng trước NOT_FOUND
-  assert.equal(code(messageError('chào', { exists: false, isFriend: false })), ERR.NotFound)
-  assert.equal(code(messageError('chào', { exists: true, isFriend: false })), ERR.NotFriends)
+const friend = { exists: true }
+test('mục 5.4 MSG_SEND: thứ tự kiểm tra rỗng/quá dài/không tồn tại; người chưa kết bạn vẫn nhắn được', () => {
+  assert.equal(code(messageError('x'.repeat(TEXT_MAX_BYTES + 1), { exists: false })), ERR.TooLarge) // TOO_LARGE trước NOT_FOUND
+  assert.equal(code(messageError('', { exists: false })), ERR.BadRequest) // rỗng trước NOT_FOUND
+  assert.equal(code(messageError('chào', { exists: false })), ERR.NotFound)
   assert.equal(messageError('chào', friend), null)
 })
 test('mục 7: giới hạn tin tính theo byte, không theo ký tự', () => {

@@ -155,7 +155,7 @@ Mỗi tài khoản chỉ có **một kết nối** hoạt động. Khi đăng nh
 - Mỗi bên có thể gửi `PING`; bên kia trả `PONG` ngay (giữ nguyên `id`).
 - Chu kỳ `PING` là `ping_ms` đã thương lượng ở `HELLO`; client gửi `PING` theo chu kỳ này lúc rảnh để server không đóng kết nối vì im lặng.
 - Server đóng kết nối nếu **60 giây** không nhận được byte nào từ client.
-- Khi server đóng một kết nối đã xác thực, server đẩy `EVT_USER_OFFLINE` cho các bạn bè đang online và `EVT_PEER_DISCONNECTED` cho những bạn bè đang mở chat 1-1 với user đó (chưa `CHAT_CLOSE`).
+- Khi server đóng một kết nối đã xác thực, server đẩy `EVT_USER_OFFLINE` cho các bạn bè đang online và `EVT_PEER_DISCONNECTED` cho những ai đang mở chat 1-1 với user đó (chưa `CHAT_CLOSE`; **kể cả người chưa kết bạn**, họ không nhận `EVT_USER_OFFLINE`). Thành viên nhóm không có event online/offline: giao diện hỏi lại `ONLINE_LIST`.
 
 ### 4.6 Kết nối lại phía client
 
@@ -240,7 +240,7 @@ Quy tắc: không tự kết bạn với chính mình (`ERR_BAD_REQUEST`); đã 
 
 ### 5.4 Chat 1-1
 
-Chỉ được nhắn cho **bạn bè**; người lạ trả `ERR_NOT_FRIENDS` (4). Thứ tự kiểm tra của `MSG_SEND`: nhắn cho chính mình hoặc thiếu/sai kiểu `text` (`ERR_BAD_REQUEST`) → `text` quá 4000 byte (`ERR_TOO_LARGE`) → `text` rỗng hoặc UTF-8 sai (`ERR_BAD_REQUEST`) → người nhận không tồn tại (`ERR_NOT_FOUND`) → không phải bạn (`ERR_NOT_FRIENDS`). `CHAT_OPEN` kiểm tra tương tự (chính mình `ERR_BAD_REQUEST`, không tồn tại `ERR_NOT_FOUND`, không phải bạn `ERR_NOT_FRIENDS`).
+Nhắn được cho **mọi người dùng**, kể cả người chưa kết bạn (giao diện đánh dấu "Chưa kết bạn"). Thứ tự kiểm tra của `MSG_SEND`: nhắn cho chính mình hoặc thiếu/sai kiểu `text` (`ERR_BAD_REQUEST`) → `text` quá 4000 byte (`ERR_TOO_LARGE`) → `text` rỗng hoặc UTF-8 sai (`ERR_BAD_REQUEST`) → người nhận không tồn tại (`ERR_NOT_FOUND`). `CHAT_OPEN` kiểm tra tương tự (chính mình `ERR_BAD_REQUEST`, không tồn tại `ERR_NOT_FOUND`).
 
 | Type | `data` request | `data` response (ok) |
 |---|---|---|
@@ -254,7 +254,7 @@ Chỉ được nhắn cho **bạn bè**; người lạ trả `ERR_NOT_FRIENDS` (
 |---|---|---|
 | `EVT_MSG` | người nhận | `msg_id`, `from`, `text`, `ts` |
 | `EVT_CHAT_CLOSED` | bên còn lại, khi một bên gửi `CHAT_CLOSE` | `username` |
-| `EVT_PEER_DISCONNECTED` | bên còn lại, khi một bên ngắt kết nối hoặc rớt mạng | `username` |
+| `EVT_PEER_DISCONNECTED` | bên còn lại đang mở chat với người rớt (bạn bè hoặc không), khi một bên ngắt kết nối hoặc rớt mạng | `username` |
 
 ### 5.5 Nhóm chat
 
@@ -341,7 +341,7 @@ Mã lỗi cụ thể của từng lệnh:
 | 1 | `ERR_BAD_REQUEST` | JSON hỏng, thiếu trường, sai kiểu, giá trị ngoài phạm vi, `type` không biết |
 | 2 | `ERR_NOT_AUTHENTICATED` | Chưa đăng nhập mà gửi lệnh cần đăng nhập |
 | 3 | `ERR_PERMISSION` | Không đủ quyền (ví dụ không phải owner mà `GROUP_KICK`) |
-| 4 | `ERR_NOT_FRIENDS` | Nhắn hoặc mời nhóm cho người không phải bạn bè |
+| 4 | `ERR_NOT_FRIENDS` | Mời nhóm cho người không phải bạn bè |
 | 5 | `ERR_NOT_MEMBER` | Không phải thành viên nhóm |
 | 6 | `ERR_ALREADY_EXISTS` | Trùng: username đã dùng, đã là bạn, đã là thành viên, đã gửi lời mời |
 | 7 | `ERR_NOT_FOUND` | Không có user/nhóm/lời mời tương ứng |

@@ -6,7 +6,6 @@ const options: Array<[FriendFilter, string]> = [
   ['all', 'Tất cả bạn bè'],
   ['requests', 'Lời mời đến'],
   ['sent', 'Lời mời đã gửi'],
-  ['online', 'Đang online'],
 ]
 
 type FriendFilterMenuProps = {

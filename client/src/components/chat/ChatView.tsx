@@ -31,6 +31,8 @@ export default function ChatView({
         title={conversation.title}
         subtitle={conversation.subtitle}
         online={conversation.kind === 'dm' ? conversation.online : undefined}
+        extraMembers={conversation.kind === 'group' && conversation.memberCount ? conversation.memberCount - 1 : undefined}
+        notFriend={conversation.kind === 'dm' && conversation.isFriend === false}
         kind={conversation.kind}
         onClose={onClose}
         onInfo={onInfo}
@@ -40,7 +42,7 @@ export default function ChatView({
       {conversation.kind === 'groupInvite' ? (
         <GroupInviteActions groupName={conversation.title} onAccept={onAcceptInvite} onDecline={onDeclineInvite} />
       ) : (
-        <MessageInput onSend={onSend} />
+        <MessageInput key={conversation.key} onSend={onSend} /> // key: mỗi cuộc trò chuyện một ô nhập riêng, không mang chữ gõ dở sang chat khác
       )}
     </section>
   )

@@ -69,6 +69,13 @@
     font: var(--text-small);
   }
 
+  /* Nhãn nhỏ đầu một nhóm hàng trong danh sách ở sidebar ("Lời mời nhóm", "Đang online"). */
+  .list-label {
+    margin: 2px var(--space-1) 0;
+    font: var(--text-small);
+    font-weight: 600;
+  }
+
   .error {
     color: var(--danger);
     font: var(--text-small);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { describeError } from '../lib/errors'
+import { withNotice } from '../lib/notice'
 import { addUnique, removeBy } from '../lib/list'
 import { publishEvent, request } from '../lib/netchat'
 import type {
@@ -33,7 +34,6 @@ type Deps = {
   setOfflineHasMore: Dispatch<SetStateAction<boolean>>
   groupTitle: (groupId: number) => string // tên nhóm đã biết (tin offline của nhóm tới trước GROUP_LIST)
   showConversation: (key: string) => void
-  hideConversation: (key: string) => void
   closeInfo: () => void
   addToast: (text: string, kind?: Toast['kind']) => void
 }
@@ -48,7 +48,6 @@ type EventData = Partial<WireMessage> & { username?: string; display_name?: stri
 const ONLINE_POLL_MS = 5000
 
 const errorText: Partial<Record<number, string>> = {
-  [ErrorCode.NotFriends]: 'Hai người không còn là bạn bè.',
   [ErrorCode.AlreadyExists]: 'Đã là bạn bè hoặc đã có lời mời đang chờ.',
   [ErrorCode.TooLarge]: 'Tin nhắn vượt quá 4000 byte.',
 }
@@ -102,11 +101,19 @@ export default function useServerChat(deps: Deps) {
     const res = await request<{ users: WireUser[] }>('ONLINE_LIST')
     if (!res.ok) return
     res.data.users.forEach((user) => names.current.set(user.username, user.display_name))
-    setOnlineUsers(
-      res.data.users
-        .filter((user) => user.username !== me)
-        .map((user) => ({ username: user.username, displayName: user.display_name, online: true })),
-    )
+    const users = res.data.users
+      .filter((user) => user.username !== me)
+      .map((user) => ({ username: user.username, displayName: user.display_name, online: true }))
+    setOnlineUsers(users)
+    // Người chưa kết bạn không có EVT_USER_ONLINE: thấy họ online lại thì gỡ trạng thái "đã ngắt kết nối"
+    // và CHAT_OPEN lại nếu đang mở (server đã xóa trạng thái chat khi họ rớt).
+    for (const user of users) {
+      const key = dmKey(user.username)
+      const conversation = deps.conversations[key]
+      if (conversation?.kind !== 'dm' || conversation.peerStatus !== 'disconnected') continue
+      patch(key, () => ({ online: true, peerStatus: 'ok' }))
+      if (deps.activeKey === key) void loadHistory(user.username)
+    }
   }
 
   // USER_SEARCH (protocol-v2 mục 5.2): tìm trong mọi user đã đăng ký, không riêng người đang online.
@@ -237,14 +244,9 @@ export default function useServerChat(deps: Deps) {
     await loadFriends()
   }
 
+  // Hủy kết bạn chỉ bỏ khỏi danh sách bạn; cuộc chat giữ nguyên (vẫn nhắn được, chỉ hiện badge "Chưa kết bạn").
   function dropFriend(username: string) {
     setFriends((current) => removeBy(current, (item) => item.username, username))
-    setConversations((current) => {
-      const next = { ...current }
-      delete next[dmKey(username)]
-      return next
-    })
-    deps.hideConversation(dmKey(username))
   }
 
   async function removeFriend(friend: Friend) {
@@ -357,15 +359,12 @@ export default function useServerChat(deps: Deps) {
         setOnline(username, false)
         break
       case 'EVT_PEER_DISCONNECTED':
-        patch(dmKey(username), () => ({ peerStatus: 'disconnected' }))
+        // Cả người chưa kết bạn cũng nhận (không kèm EVT_USER_OFFLINE): hỏi lại để chấm online đổi ngay.
+        patch(dmKey(username), (conversation) => ({ peerStatus: 'disconnected', ...withNotice(conversation, `${nameOf(username)} đã ngắt kết nối`) }))
+        void loadOnline()
         break
       case 'EVT_CHAT_CLOSED':
-        patch(dmKey(username), (conversation) => ({
-          messages: [
-            ...conversation.messages,
-            { system: true, msgId: `system-${Date.now()}`, text: `${nameOf(username)} đã dừng cuộc trò chuyện` },
-          ],
-        }))
+        patch(dmKey(username), (conversation) => withNotice(conversation, `${nameOf(username)} đã dừng cuộc trò chuyện`))
         break
     }
   }

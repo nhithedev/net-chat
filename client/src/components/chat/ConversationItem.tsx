@@ -2,6 +2,7 @@ import { formatTime } from '../../lib/format'
 import type { ConversationSummary } from '../../types/domain'
 import Avatar from '../common/Avatar'
 import Badge from '../common/Badge'
+import RelationBadge from '../common/RelationBadge'
 import './ConversationItem.css'
 
 type ConversationItemProps = {
@@ -18,10 +19,13 @@ export default function ConversationItem({ item, selected = false, onSelect }: C
       aria-current={selected || undefined}
       onClick={() => onSelect(item)}
     >
-      <Avatar name={item.name} online={item.online} />
+      <Avatar name={item.name} online={item.online} extra={item.group && item.memberCount ? item.memberCount - 1 : undefined} />
       <span className="grow">
         <span className="conversation-item__line">
-          <strong className="truncate">{item.name}</strong>
+          <span className="conversation-item__name">
+            <strong className="truncate">{item.name}</strong>
+            {item.isFriend === false && <RelationBadge isFriend={false} />}
+          </span>
           {item.ts !== undefined && <small>{formatTime(item.ts)}</small>}
         </span>
         <span className="conversation-item__line">

@@ -105,14 +105,35 @@ python3 tools/audit/activity_check.py --static                          # bảng
 
 | Lệnh (trong WSL) | Nội dung |
 |---|---|
-| `cd server && make test` | unit test C + integration test qua socket thật (80 test) |
+| `cd server && make test` | unit test C + integration test qua socket thật (83 test) |
 | `cd server && make asan` | như trên với AddressSanitizer + UBSan |
 | `cd client/native && make test` | lõi mạng với server thật: kết nối lại + `RESUME`, mã hóa trên dây, ghép/tách khung, log khung + `merge.py`, `PING`, chat 1-1 và tin offline (~70 s; cần DB, `make` trong `server/` trước) |
 | `cd client/native && make asan` | như trên, lõi và server build với sanitizer |
 | `cd client && npm run typecheck && npm run lint && npm run build` | giao diện (trên Windows) |
-| `cd client && npm run test:contract && npm run check:activity` | nhánh giả lập khớp quy tắc của protocol, ánh xạ lưu lượng → log hoạt động, bảng sự kiện khớp mã server (74 test, không cần server; `check:activity` cần `python` trên Windows) |
+| `cd client && npm run test:contract && npm run check:activity` | nhánh giả lập khớp quy tắc của protocol, ánh xạ lưu lượng → log hoạt động, bảng sự kiện khớp mã server (77 test, không cần server; `check:activity` cần `python` trên Windows) |
 
 Thử tay: `server/build/netchat-client` (client dòng lệnh), `python3 server/tests/demo_chat.py` (kịch bản demo).
+
+## Đo tải (hiệu năng)
+
+`tools/loadtest/loadtest.py` tăng dần số khách đồng thời (mỗi khách là một kết nối thật: `HELLO` + mã hóa, `LOGIN`, `PING`, `MSG_SEND` giữa từng cặp) và báo mức lớn nhất vẫn đạt ngưỡng. Chạy **trong WSL** (cùng nơi với server, để đọc CPU/RAM/fd của server qua `/proc`), chỉ cần Python 3:
+
+```bash
+python3 tools/loadtest/loadtest.py --port 9000 --out report/                 # mặc định: 50 → 5000 khách, mỗi mức giữ 15 giây
+python3 tools/loadtest/loadtest.py --levels 1000,5000,9000 --msg-rate 0 --keep-going   # chỉ giữ kết nối + PING (giới hạn số kết nối)
+python3 tools/loadtest/loadtest.py --levels 100,250,500,1000 --msg-rate 1 --hold 30     # có gửi tin (giới hạn thông lượng)
+```
+
+Mỗi mức đo: tỉ lệ kết nối/đăng nhập lỗi, độ trễ `LOGIN`, `PING`, `MSG_SEND` và độ trễ giao tin (p50/p95/p99), tin/giây, số kết nối bị rớt, CPU/RAM/fd của server. Mức "đạt" khi lỗi < `--max-fail-pct` (1%) và p95 < `--max-p95-ms` (1000 ms). `--out` ghi `results.json`, `results.csv` và `summary.md` (bảng dán thẳng vào báo cáo).
+
+Lưu ý khi đo:
+
+- **Hai giới hạn khác nhau.** Chỉ giữ kết nối thì server (một thread `epoll`) chịu được rất nhiều khách; có gửi tin thì mỗi `MSG_SEND` ghi PostgreSQL đồng bộ trong thread đó nên thông lượng bị chặn bởi độ trễ DB (cpu% của server thấp mà độ trễ cao là dấu hiệu này). Nên đo cả hai chế độ.
+- **Giới hạn fd:** server mặc định theo `ulimit -n` của shell chạy nó; mỗi khách tốn một fd, script cảnh báo khi mức đo gần giới hạn. Muốn đo hơn, nâng `ulimit -n` trước khi chạy server.
+- **Cùng máy:** bộ tạo tải, server và PostgreSQL chia sẻ CPU nên là cận dưới. Script đo độ trễ vòng lặp của chính nó và dừng, báo "bộ tạo tải quá tải" nếu nó mới là nút thắt (tăng `--procs` hoặc chạy trên máy khác).
+- **Log:** server ghi mỗi khung ra file log (dòng một `write`); chạy lại với `NETCHAT_LOG=/dev/null` để thấy chi phí của log khi báo cáo.
+- **Dữ liệu thử:** tài khoản `lt000000...` (đổi bằng `--prefix`) được tạo lần đầu rồi dùng lại; tin thử được lưu trong DB như tin thật (dùng `--msg-rate 0` để không ghi tin). Lần chạy đầu chậm hơn vì phải `REGISTER`.
+- Tin thử là chat giữa người chưa kết bạn nên cần bản server đã cho phép nhắn người lạ (bản hiện tại của repo).
 
 ## Xử lý sự cố
 

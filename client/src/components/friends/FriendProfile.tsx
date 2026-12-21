@@ -44,7 +44,7 @@ export default function FriendProfile({
       <div className="friend-profile__footer">
         <div className="divider" />
         <div className="friend-profile__actions">
-          {relation === 'friend' && <Button onClick={onMessage}>Nhắn tin</Button>}
+          <Button onClick={onMessage}>Nhắn tin</Button>
           {relation === 'friend' && <Button variant="outline" onClick={() => setConfirming(true)}>Hủy kết bạn</Button>}
           {relation === 'none' && <Button variant="soft" onClick={() => onSendRequest(friend)}>Gửi kết bạn</Button>}
           {relation === 'pending_in' && <Button variant="soft" onClick={() => onAcceptRequest(friend)}>Đồng ý kết bạn</Button>}
