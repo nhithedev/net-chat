@@ -7,11 +7,10 @@ import { ActivityLogContext } from './hooks/ActivityLogContext'
 import useActivityLogStore from './hooks/useActivityLogStore'
 import { eventForKick } from './lib/activity'
 import './lib/netchat'
-import { addUnique, removeBy } from './lib/list'
 import AuthPage from './pages/AuthPage'
 import ChatPage from './pages/ChatPage'
 import UserLayout from './pages/UserLayout'
-import type { Account, User } from './types/domain'
+import type { Account, Friend } from './types/domain'
 import type { KickReason } from './types/protocol'
 
 type FatalState = { kind: 'kicked' | 'disconnected'; reason: KickReason }
@@ -24,7 +23,7 @@ export default function App() {
   const [screen, setScreen] = useState<'chat' | 'account'>('chat')
   const [fatalState, setFatalState] = useState<FatalState | null>(null)
   const [restoring, setRestoring] = useState(() => window.netchat !== undefined)
-  const [blockedUsers, setBlockedUsers] = useState<User[]>([])
+  const [friends, setFriends] = useState<Friend[]>([])
   const activity = useActivityLogStore(currentUser?.username)
 
   // F5: kết nối TCP vẫn nằm ở lõi, chỉ cần hỏi main xem đang đăng nhập ai.
@@ -73,17 +72,11 @@ export default function App() {
       screen === 'account' ? (
         <UserLayout
           user={currentUser}
-          blockedUsers={blockedUsers}
+          friends={friends}
           onBack={() => setScreen('chat')}
           onUserChange={setCurrentUser}
-          onUnblock={(user) => setBlockedUsers((current) => removeBy(current, (item) => item.username, user.username))}
           onLogout={() => {
             activity.log('logout')
-            logout()
-          }}
-          onDelete={() => {
-            activity.log('logout')
-            setRegisteredAccount(null)
             logout()
           }}
         />
@@ -98,7 +91,7 @@ export default function App() {
             onOpenAccount={() => setScreen('account')}
             onKicked={(reason) => fail('kicked', reason)}
             onDisconnected={(reason) => fail('disconnected', reason)}
-            onBlockUser={(user) => setBlockedUsers((current) => addUnique(current, user, (item) => item.username))}
+            onFriendsChange={setFriends}
           />
         </div>
         {account}

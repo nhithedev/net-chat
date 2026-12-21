@@ -41,7 +41,6 @@ import useToasts from './useToasts'
 type Callbacks = {
   onKicked?: (reason: KickReason) => void
   onDisconnected?: (reason: KickReason) => void
-  onBlockUser?: (user: User) => void
   onActivity?: (event: ActivityEvent, detail?: LogDetail) => void // ghi activity_logs, không gửi nội dung tin
 }
 
@@ -96,7 +95,7 @@ function buildInviteConversation(invite: GroupInvite): GroupInviteConversation {
 export default function useChatPrototype(
   currentUser: Account,
   connectionStatus: ConnectionStatus = 'open',
-  { onKicked, onDisconnected, onBlockUser, onActivity }: Callbacks = {},
+  { onKicked, onDisconnected, onActivity }: Callbacks = {},
 ) {
   const track = (event: ActivityEvent, detail?: LogDetail) => onActivity?.(event, detail)
   const live = hasServer() // trong Electron: bạn bè và chat 1-1 lấy từ server
@@ -222,7 +221,7 @@ export default function useChatPrototype(
     setTab(next)
   }
 
-  // Rời danh sách bạn bè sau khi hủy kết bạn/chặn; chỉ đóng chat nếu đang chat với chính người đó.
+  // Rời danh sách bạn bè sau khi hủy kết bạn; chỉ đóng chat nếu đang chat với chính người đó.
   function afterFriendRemoved(username: string) {
     setInfoTarget(null)
     setTab('friends')
@@ -397,13 +396,6 @@ export default function useChatPrototype(
     afterFriendRemoved(friend.username)
     track('friend_remove', { username: friend.username })
     addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
-  }
-
-  function blockFriend(friend: Friend) {
-    setFriends((current) => removeBy(current, (item) => item.username, friend.username))
-    afterFriendRemoved(friend.username)
-    onBlockUser?.(friend)
-    addToast(`Đã chặn ${friend.displayName}.`)
   }
 
   // ---- nhóm --------------------------------------------------------------
@@ -583,7 +575,7 @@ export default function useChatPrototype(
       onlineUsers: presenceUsers.filter((user) => user.online), // mọi user đang online, không riêng bạn bè
       userDirectory: presenceUsers,
       relationOf,
-      live, // protocol chưa có hủy lời mời và chặn nên giao diện ẩn hai nút đó
+      live, // protocol chưa có hủy lời mời nên giao diện ẩn nút đó
       groups: groupViews,
       invites,
       activeInviteId: activeInvite?.groupId ?? null,
@@ -610,7 +602,12 @@ export default function useChatPrototype(
       closeConversation,
       openInfo,
       closeInfo: () => setInfoTarget(null),
-      acceptFriend: live ? server.acceptFriend : acceptFriend,
+      acceptFriend: (user: Friend) => {
+        if (live) server.acceptFriend(user)
+        else acceptFriend(user)
+        // Chấp nhận lời mời cuối cùng thì về danh sách bạn để thấy người vừa kết bạn.
+        if (pendingIn.length <= 1) setFriendFilter('all')
+      },
       rejectFriend: live ? server.rejectFriend : rejectFriend,
       receiveFriendRequest,
       receiveFriendAccepted,
@@ -620,7 +617,6 @@ export default function useChatPrototype(
       setUserPresence,
       sendFriendRequest: live ? server.sendFriendRequest : sendFriendRequest,
       removeFriend: live ? server.removeFriend : removeFriend,
-      blockFriend,
       createGroup,
       inviteToGroup,
       kickMember,

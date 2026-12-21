@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import ChatView from '../components/chat/ChatView'
 import EmptyState from '../components/common/EmptyState'
 import ToastHost from '../components/common/ToastHost'
@@ -14,7 +14,7 @@ import { ChatContext } from '../hooks/ChatContext'
 import useChatPrototype from '../hooks/useChatPrototype'
 import useConnectionStatus from '../hooks/useConnectionStatus'
 import useMockPresence from '../hooks/useMockPresence'
-import type { Account, User } from '../types/domain'
+import type { Account, Friend } from '../types/domain'
 import type { KickReason } from '../types/protocol'
 import './ChatPage.css'
 
@@ -24,22 +24,24 @@ type ChatPageProps = {
   onOpenAccount: () => void
   onKicked: (reason: KickReason) => void
   onDisconnected: (reason: KickReason) => void
-  onBlockUser: (user: User) => void
+  onFriendsChange: (friends: Friend[]) => void
 }
 
 type DialogName = 'addFriend' | 'createGroup' | 'invite'
 
-export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKicked, onDisconnected, onBlockUser }: ChatPageProps) {
+export default function ChatPage({ user, onSessionExpired, onOpenAccount, onKicked, onDisconnected, onFriendsChange }: ChatPageProps) {
   const connection = useConnectionStatus({ onSessionExpired, onDisconnected, onKicked })
   const activity = useActivityLog()
   const chat = useChatPrototype(user, connection.status, {
     onKicked,
     onDisconnected,
-    onBlockUser,
     onActivity: (event, detail) => activity.log(event, { detail }),
   })
   const [dialog, setDialog] = useState<DialogName | null>(null)
   const { state, actions } = chat
+
+  // Trang Tài khoản hiển thị cùng danh sách bạn bè này.
+  useEffect(() => onFriendsChange(state.friends), [state.friends, onFriendsChange])
 
   // Người khác kết nối/ngắt kết nối: cập nhật danh sách online và ghi log kết nối.
   useMockPresence(state.live ? [] : state.userDirectory, (username, online) => {
