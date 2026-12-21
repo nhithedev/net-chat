@@ -194,6 +194,44 @@ bool store_user_check_password(const store_user_t *u, const char *password)
     return CRYPTO_memcmp(h, u->hash, STORE_HASH_HEX_LEN) == 0;
 }
 
+store_status_t store_user_set_password(store_user_t *u, const char *password)
+{
+    char salt[STORE_SALT_HEX_LEN + 1], hash[STORE_HASH_HEX_LEN + 1];
+    if (!random_hex(STORE_SALT_HEX_LEN / 2, salt) ||
+        !hash_password(salt, password, hash))
+        return STORE_ERROR;
+
+    const char *params[3] = { u->username, hash, salt };
+    PGresult *res = run("UPDATE users SET password_hash = $2, salt = $3 WHERE username = $1",
+                        3, params, PGRES_COMMAND_OK);
+    if (!res)
+        return STORE_ERROR;
+    bool ok = PQresultStatus(res) == PGRES_COMMAND_OK && strcmp(PQcmdTuples(res), "1") == 0;
+    PQclear(res);
+    if (!ok)
+        return STORE_ERROR;
+    memcpy(u->salt, salt, sizeof u->salt);
+    memcpy(u->hash, hash, sizeof u->hash);
+    return STORE_OK;
+}
+
+store_status_t store_user_set_display_name(store_user_t *u, const char *display_name)
+{
+    if (strlen(display_name) >= sizeof u->display_name)
+        return STORE_ERROR;
+    const char *params[2] = { u->username, display_name };
+    PGresult *res = run("UPDATE users SET display_name = $2 WHERE username = $1",
+                        2, params, PGRES_COMMAND_OK);
+    if (!res)
+        return STORE_ERROR;
+    bool ok = PQresultStatus(res) == PGRES_COMMAND_OK && strcmp(PQcmdTuples(res), "1") == 0;
+    PQclear(res);
+    if (!ok)
+        return STORE_ERROR;
+    snprintf(u->display_name, sizeof u->display_name, "%s", display_name);
+    return STORE_OK;
+}
+
 /* ================================================================
  * Bạn bè
  * ================================================================ */

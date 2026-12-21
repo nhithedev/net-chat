@@ -46,6 +46,12 @@ store_user_t *store_user_find(const char *username);
 /* Mật khẩu nhập vào có đúng không? */
 bool store_user_check_password(const store_user_t *u, const char *password);
 
+/* CHANGE_PASSWORD: băm lại với salt mới, ghi DB rồi cập nhật cache. */
+store_status_t store_user_set_password(store_user_t *u, const char *password);
+
+/* UPDATE_PROFILE: đổi tên hiển thị (1..30 ký tự, caller đã kiểm tra). */
+store_status_t store_user_set_display_name(store_user_t *u, const char *display_name);
+
 /*
  * Sinh token ngẫu nhiên gắn với user để dùng cho RESUME sau này, ghi vào token_out (cần
  * STORE_TOKEN_HEX_LEN + 1 byte). Trả false nếu lỗi.

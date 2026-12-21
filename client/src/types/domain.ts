@@ -157,4 +157,4 @@ export type ActionResult =
 
 export type PasswordChangeResult =
   | { ok: true }
-  | { ok: false; code: 'wrong_password' | 'weak_password' | 'mismatch' }
+  | { ok: false; code: 'wrong_password' | 'weak_password' | 'mismatch' | 'failed' }

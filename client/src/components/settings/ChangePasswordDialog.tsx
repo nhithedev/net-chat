@@ -9,9 +9,8 @@ type Values = { currentPassword: string; newPassword: string; confirmPassword: s
 
 type ChangePasswordDialogProps = {
   open: boolean
-  loading?: boolean
   onClose: () => void
-  onSubmit: (values: Values) => PasswordChangeResult
+  onSubmit: (values: Values) => Promise<PasswordChangeResult>
 }
 
 const emptyValues: Values = { currentPassword: '', newPassword: '', confirmPassword: '' }
@@ -20,6 +19,7 @@ const errorText = {
   wrong_password: 'Mật khẩu cũ chưa chính xác.',
   weak_password: `Mật khẩu mới cần ít nhất ${Limits.passwordMin} ký tự.`,
   mismatch: 'Mật khẩu nhập lại chưa khớp.',
+  failed: 'Không đổi được mật khẩu, thử lại sau.',
 }
 
 // Chỉ mount khi mở nên state tự reset mỗi lần mở lại.
@@ -28,9 +28,10 @@ export default function ChangePasswordDialog({ open, ...props }: ChangePasswordD
 }
 
 // F-ACC-3: CHANGE_PASSWORD cần mật khẩu cũ.
-function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordDialogProps, 'open'>) {
+function ChangePasswordForm({ onClose, onSubmit }: Omit<ChangePasswordDialogProps, 'open'>) {
   const [values, setValues] = useState<Values>(emptyValues)
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
 
   function bind(key: keyof Values) {
     return {
@@ -40,8 +41,10 @@ function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordD
     }
   }
 
-  function submit() {
-    const result = onSubmit(values)
+  async function submit() {
+    setLoading(true)
+    const result = await onSubmit(values)
+    setLoading(false)
     if (result.ok) onClose()
     else setError(errorText[result.code])
   }
@@ -54,7 +57,7 @@ function ChangePasswordForm({ loading, onClose, onSubmit }: Omit<ChangePasswordD
       actions={
         <>
           <Button variant="ghost" onClick={onClose}>Hủy</Button>
-          <Button disabled={loading} onClick={submit}>Cập nhật</Button>
+          <Button disabled={loading} onClick={() => void submit()}>Cập nhật</Button>
         </>
       }
     >

@@ -684,6 +684,38 @@ class AuthTest(unittest.TestCase):
         r = self.call(c, "LOGIN", {"username": an_name, "password": "123456"}, "l-1")
         self.assertTrue(r["ok"], r)
 
+    def test_change_password(self):
+        c = self.client()
+        name = uname("cp_user")
+        token = self.login(c, name)
+        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "sai_roi", "new_password": "abcdef"}, "p-1")
+        self.assertEqual(r["error"]["code"], 1002)
+        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "123456", "new_password": "abc"}, "p-2")
+        self.assertEqual(r["error"]["code"], 1)
+        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "123456", "new_password": "abcdef"}, "p-3")
+        self.assertEqual((r["type"], r["ok"], r.get("data", {})), ("CHANGE_PASSWORD_RES", True, {}))
+        d = self.client()
+        r = self.call(d, "LOGIN", {"username": name, "password": "123456"}, "l-1")
+        self.assertEqual(r["error"]["code"], 1002)
+        r = self.call(d, "LOGIN", {"username": name, "password": "abcdef"}, "l-2")
+        self.assertTrue(r["ok"], r)
+
+    def test_update_profile_visible_to_friends(self):
+        an, binh = self.client(), self.client()
+        an_name, binh_name = uname("up_an"), uname("up_binh")
+        self.login(an, an_name)
+        self.login(binh, binh_name)
+        self.call(an, "FRIEND_REQUEST", {"to": binh_name}, "f-1")
+        binh.recv_msg()
+        self.call(binh, "FRIEND_ACCEPT", {"from": an_name}, "f-2")
+        an.recv_msg()
+        r = self.call(an, "UPDATE_PROFILE", {"display_name": ""}, "u-1")
+        self.assertEqual(r["error"]["code"], 1)
+        r = self.call(an, "UPDATE_PROFILE", {"display_name": "An Mới"}, "u-2")
+        self.assertEqual((r["type"], r["ok"], r["data"]), ("UPDATE_PROFILE_RES", True, {"display_name": "An Mới"}))
+        r = self.call(binh, "FRIEND_LIST", {}, "f-3")
+        self.assertEqual([f["display_name"] for f in r["data"]["friends"]], ["An Mới"])
+
     def test_logout_requires_login(self):
         c = self.client()
         r = self.call(c, "LOGOUT", {}, "o-1")

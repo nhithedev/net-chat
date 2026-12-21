@@ -9,28 +9,28 @@ import './ProfilePanel.css'
 
 type ProfilePanelProps = {
   user: User
-  onSave: (updates: { displayName: string; bio: string }) => ActionResult
+  onSave: (updates: { displayName: string }) => Promise<ActionResult>
   onPassword: () => void
   onLogout: () => void
-  onDelete: () => void
 }
 
-// F-ACC-4: đổi tên hiển thị. bio/avatar là mở rộng (users.bio, users.avatar_url).
-export default function ProfilePanel({ user, onSave, onPassword, onLogout, onDelete }: ProfilePanelProps) {
+// F-ACC-4: đổi tên hiển thị (UPDATE_PROFILE chỉ có display_name).
+export default function ProfilePanel({ user, onSave, onPassword, onLogout }: ProfilePanelProps) {
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(user.displayName)
-  const [bio, setBio] = useState(user.bio ?? '')
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
 
   function startEditing() {
     setDisplayName(user.displayName)
-    setBio(user.bio ?? '')
     setError('')
     setEditing(true)
   }
 
-  function save() {
-    const result = onSave({ displayName, bio })
+  async function save() {
+    setSaving(true)
+    const result = await onSave({ displayName })
+    setSaving(false)
     if (result.ok) {
       setError('')
       setEditing(false)
@@ -50,10 +50,9 @@ export default function ProfilePanel({ user, onSave, onPassword, onLogout, onDel
       {editing ? (
         <div className="stack" data-gap="4">
           <TextField label="Tên hiển thị" value={displayName} error={error} onChange={(event) => setDisplayName(event.target.value)} />
-          <TextField label="Bio" value={bio} multiline onChange={(event) => setBio(event.target.value)} />
           <div className="actions">
             <Button variant="ghost" onClick={() => setEditing(false)}>Hủy</Button>
-            <Button onClick={save}>Lưu thay đổi</Button>
+            <Button disabled={saving} onClick={() => void save()}>Lưu thay đổi</Button>
           </div>
         </div>
       ) : (
@@ -66,10 +65,6 @@ export default function ProfilePanel({ user, onSave, onPassword, onLogout, onDel
             <dt>Tên đăng nhập</dt>
             <dd>@{user.username}</dd>
           </div>
-          <div className="profile-panel__bio">
-            <dt>Giới thiệu</dt>
-            <dd>{user.bio || 'Chưa có phần giới thiệu.'}</dd>
-          </div>
         </dl>
       )}
       <div className="profile-panel__footer card__foot">
@@ -77,7 +72,6 @@ export default function ProfilePanel({ user, onSave, onPassword, onLogout, onDel
         <div className="profile-panel__actions">
           <Button variant="outline" onClick={onPassword}>Đổi mật khẩu</Button>
           <Button variant="outline" onClick={onLogout}>Đăng xuất</Button>
-          <Button variant="danger" onClick={onDelete}>Xóa tài khoản</Button>
         </div>
       </div>
     </Card>
