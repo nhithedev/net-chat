@@ -1,19 +1,15 @@
-import type { Friend, User } from '../../types/domain'
+import type { Friend } from '../../types/domain'
 import Avatar from '../common/Avatar'
 import Card from '../common/Card'
 import ListRow from '../common/ListRow'
 import PagedList from '../common/PagedList'
-import BlockedList from './BlockedList'
 import './AccountInsightsPanel.css'
 
 type AccountInsightsPanelProps = {
   friends: Friend[]
-  blocked: User[]
-  onUnblock: (user: User) => void
 }
 
-// Hai card chia đều chiều cao cột phải.
-export default function AccountInsightsPanel({ friends, blocked, onUnblock }: AccountInsightsPanelProps) {
+export default function AccountInsightsPanel({ friends }: AccountInsightsPanelProps) {
   return (
     <div className="insights">
       <Card title="Bạn bè" aside={<span className="subtle">{friends.length} người</span>}>
@@ -26,7 +22,6 @@ export default function AccountInsightsPanel({ friends, blocked, onUnblock }: Ac
           )}
         />
       </Card>
-      <BlockedList users={blocked} onUnblock={onUnblock} />
     </div>
   )
 }
