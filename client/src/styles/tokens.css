@@ -37,6 +37,7 @@
     --chat-theirs-text: var(--accent-dark);
 
     /* Màu phụ, chỉ dùng cho badge chưa đọc. */
+    --online: #22c55e; /* chấm trạng thái online: xanh lá, tách hẳn khỏi màu xám của offline */
     --notify: #c2410c;
 
     /* Status */

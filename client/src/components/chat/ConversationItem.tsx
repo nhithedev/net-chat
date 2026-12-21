@@ -19,7 +19,7 @@ export default function ConversationItem({ item, selected = false, onSelect }: C
       aria-current={selected || undefined}
       onClick={() => onSelect(item)}
     >
-      <Avatar name={item.name} online={item.online} extra={item.group && item.memberCount ? item.memberCount - 1 : undefined} />
+      <Avatar name={item.name} online={item.online} group={item.group} extra={item.group && item.memberCount ? item.memberCount - 1 : undefined} />
       <span className="grow">
         <span className="conversation-item__line">
           <span className="conversation-item__name">

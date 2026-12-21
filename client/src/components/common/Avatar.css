@@ -29,6 +29,30 @@
   object-fit: cover;
 }
 
+/* Avatar nhóm: hai hình tròn nhỏ chồng chéo, hình trước có viền nền để tách khỏi hình sau. */
+.avatar[data-group] {
+  background: transparent;
+}
+
+.avatar[data-group] img {
+  position: absolute;
+  width: 68%;
+  height: 68%;
+  border-radius: 50%;
+}
+
+.avatar__back {
+  top: 0;
+  right: 0;
+  opacity: 0.75;
+}
+
+.avatar__front {
+  bottom: 0;
+  left: 0;
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
 .avatar__extra {
   position: absolute;
   right: -4px;

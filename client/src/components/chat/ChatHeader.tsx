@@ -18,7 +18,7 @@ export default function ChatHeader({ title, subtitle, online, extraMembers, notF
   const infoLabel = kind === 'group' ? 'Thông tin nhóm' : 'Thông tin người dùng'
   return (
     <header className="chat-header row">
-      <Avatar name={title} online={online} extra={extraMembers} />
+      <Avatar name={title} online={online} group={kind !== 'dm'} extra={extraMembers} />
       <div className="grow">
         <div className="row" data-gap="2">
           <h2 className="truncate">{title}</h2>

@@ -11,7 +11,7 @@ type GroupInviteCardProps = {
 export default function GroupInviteCard({ invite, selected = false, onSelect }: GroupInviteCardProps) {
   return (
     <ListRow
-      avatar={<Avatar name={invite.name} />}
+      avatar={<Avatar name={invite.name} group />}
       title={invite.name}
       subtitle={`${invite.from} đã mời bạn`}
       selected={selected}

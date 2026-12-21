@@ -21,7 +21,7 @@ export default function GroupInfoPanel({ group, members, currentUser, isFriend, 
   const isOwner = currentUser === group.owner
   return (
     <div className="stack">
-      <Hero avatar={<Avatar name={group.name} size="large" />} title={group.name} subtitle={`${members.length} thành viên`} />
+      <Hero avatar={<Avatar name={group.name} size="large" group extra={members.length - 1} />} title={group.name} subtitle={`${members.length} thành viên`} />
       <div className="divider" />
       <div className="row">
         <h3 className="grow">Thành viên</h3>
