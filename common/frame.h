@@ -32,11 +32,12 @@ typedef enum {
  * Bộ đệm nhận của một kết nối. Chịu được header bị cắt (kể cả mới nhận 5/12 byte)
  * và nhiều khung trong một lần recv. Các trường là nội bộ.
  */
+
 typedef struct {
-    uint8_t *buf;
-    size_t   len;          /* số byte đang có */
-    size_t   cap;
-    size_t   off;          /* đầu vùng chưa xử lý */
+    uint8_t *buf;          // con trỏ tới vùng nhớ cấp phát động chứa các byte đã nhận
+    size_t   len;          // số byte đang có trong buf
+    size_t   cap;          // dung lượng đã cấp phát, bắt đầu từ 4096 và nhân đôi khi thiếu
+    size_t   off;          // vị trí bắt đầu của vùng chưa xử lý trong buf, phần trước off là các khung đã giao cho tầng trên
     size_t   restore_pos;  /* vị trí byte bị ghi đè bằng '\0' ... */
     uint8_t  restore_byte; /* ... và giá trị gốc của nó */
     int      has_restore;
