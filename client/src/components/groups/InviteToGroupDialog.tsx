@@ -16,7 +16,7 @@ type InviteToGroupDialogProps = {
   users: Candidate[]
   full: boolean
   onClose: () => void
-  onSubmit: (usernames: string[]) => ActionResult
+  onSubmit: (usernames: string[]) => ActionResult | Promise<ActionResult>
 }
 
 // Chỉ mount khi mở nên state tự reset mỗi lần mở lại.
@@ -28,13 +28,19 @@ export default function InviteToGroupDialog({ open, ...props }: InviteToGroupDia
 function InviteForm({ users, full, onClose, onSubmit }: Omit<InviteToGroupDialogProps, 'open'>) {
   const picker = usePagedSearch(users)
   const [selected, setSelected] = useState<string[]>([])
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
 
   function toggle(username: string) {
     setSelected((current) => (current.includes(username) ? current.filter((item) => item !== username) : [...current, username]))
   }
 
-  function submit() {
-    if (onSubmit(selected).ok) onClose()
+  async function submit() {
+    setSending(true)
+    const result = await onSubmit(selected)
+    setSending(false)
+    if (result.ok) onClose()
+    else setError(result.error ?? 'Không thể gửi lời mời lúc này.')
   }
 
   return (
@@ -45,12 +51,13 @@ function InviteForm({ users, full, onClose, onSubmit }: Omit<InviteToGroupDialog
       actions={
         <>
           <Button variant="ghost" onClick={onClose}>Hủy</Button>
-          <Button disabled={full || selected.length === 0} onClick={submit}>Gửi lời mời</Button>
+          <Button disabled={full || sending || selected.length === 0} onClick={() => void submit()}>Gửi lời mời</Button>
         </>
       }
     >
       <div className="stack">
         {full && <p className="error">Nhóm đã đủ 100 thành viên.</p>}
+        {error && <p className="error">{error}</p>}
         <TextField value={picker.query} placeholder="Tìm người dùng..." aria-label="Tìm người dùng" onChange={(event) => picker.search(event.target.value)} />
         <span className="subtle">{picker.total} người dùng</span>
         <div className="stack" data-gap="1">

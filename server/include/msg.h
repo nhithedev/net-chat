@@ -1,6 +1,6 @@
 /*
  * msg.h - tầng message: JSON <-> struct, dựng response/event, mã lỗi
- *         (protocol.md mục 3, 5, 6)
+ *         (protocol-v2.md mục 3, 5, 6)
  *
  * Trách nhiệm:
  *   - parse payload thành msg_t, kiểm tra cấu trúc chung (type, id)
@@ -8,7 +8,7 @@
  *   - dựng response / error / event thành chuỗi JSON để đưa cho net_send
  *
  * KHÔNG làm: socket, epoll, framing. Hàm build_* trả chuỗi JSON thô; ghép
- * thêm header 4 byte là việc của net_send().
+ * thêm header 12 byte (length, seq, ack) là việc của net_send().
  *
  * Thư viện JSON: cJSON (một file .c/.h, dễ vendoring). Mọi hàm get_* dưới
  * đây bọc cJSON để handler không phụ thuộc trực tiếp vào nó.
@@ -23,7 +23,7 @@
 #include "net.h"
 
 /* ================================================================
- * 1. Mã lỗi (protocol.md mục 6)
+ * 1. Mã lỗi (protocol-v2.md mục 6)
  * ================================================================ */
 
 typedef enum {
@@ -47,39 +47,46 @@ typedef enum {
 
 /* ================================================================
  * 2. Danh sách type request
- *    Dùng X-macro để enum, chuỗi tên và cờ "cần đăng nhập" luôn khớp nhau.
- *    X(TÊN, cần_đăng_nhập)
+ *    Dùng X-macro để enum, chuỗi tên và yêu cầu đăng nhập luôn khớp nhau.
+ *    X(TÊN, yêu_cầu_đăng_nhập)
  * ================================================================ */
 
-#define MSG_TYPES(X)                       \
-    X(HELLO,           0)                  \
-    X(REGISTER,        0)                  \
-    X(LOGIN,           0)                  \
-    X(RESUME,          0)                  \
-    X(PING,            0)                  \
-    X(LOGOUT,          1)                  \
-    X(CHANGE_PASSWORD, 1)                  \
-    X(UPDATE_PROFILE,  1)                  \
-    X(ONLINE_LIST,     1)                  \
-    X(FRIEND_REQUEST,  1)                  \
-    X(FRIEND_ACCEPT,   1)                  \
-    X(FRIEND_REJECT,   1)                  \
-    X(FRIEND_REMOVE,   1)                  \
-    X(FRIEND_LIST,     1)                  \
-    X(MSG_SEND,        1)                  \
-    X(CHAT_OPEN,       1)                  \
-    X(CHAT_CLOSE,      1)                  \
-    X(GROUP_CREATE,    1)                  \
-    X(GROUP_INVITE,    1)                  \
-    X(GROUP_ACCEPT,    1)                  \
-    X(GROUP_DECLINE,   1)                  \
-    X(GROUP_KICK,      1)                  \
-    X(GROUP_LEAVE,     1)                  \
-    X(GROUP_LIST,      1)                  \
-    X(GROUP_MEMBERS,   1)                  \
-    X(GROUP_MSG_SEND,  1)                  \
-    X(GROUP_HISTORY,   1)                  \
-    X(OFFLINE_ACK,     1)
+typedef enum {
+    MSG_AUTH_ANY      = 0,              /* đăng nhập hay chưa đều được */
+    MSG_AUTH_REQUIRED = 1,              /* phải đăng nhập rồi */
+    MSG_AUTH_ANON     = 2               /* chỉ khi chưa đăng nhập (REGISTER, LOGIN, RESUME) */
+} msg_auth_t;
+
+#define MSG_TYPES(X)                                \
+    X(HELLO,           MSG_AUTH_ANY)                \
+    X(REGISTER,        MSG_AUTH_ANON)               \
+    X(LOGIN,           MSG_AUTH_ANON)               \
+    X(RESUME,          MSG_AUTH_ANON)               \
+    X(PING,            MSG_AUTH_ANY)                \
+    X(LOGOUT,          MSG_AUTH_REQUIRED)           \
+    X(CHANGE_PASSWORD, MSG_AUTH_REQUIRED)           \
+    X(UPDATE_PROFILE,  MSG_AUTH_REQUIRED)           \
+    X(ONLINE_LIST,     MSG_AUTH_REQUIRED)           \
+    X(USER_SEARCH,     MSG_AUTH_REQUIRED)           \
+    X(FRIEND_REQUEST,  MSG_AUTH_REQUIRED)           \
+    X(FRIEND_ACCEPT,   MSG_AUTH_REQUIRED)           \
+    X(FRIEND_REJECT,   MSG_AUTH_REQUIRED)           \
+    X(FRIEND_REMOVE,   MSG_AUTH_REQUIRED)           \
+    X(FRIEND_LIST,     MSG_AUTH_REQUIRED)           \
+    X(MSG_SEND,        MSG_AUTH_REQUIRED)           \
+    X(CHAT_OPEN,       MSG_AUTH_REQUIRED)           \
+    X(CHAT_CLOSE,      MSG_AUTH_REQUIRED)           \
+    X(GROUP_CREATE,    MSG_AUTH_REQUIRED)           \
+    X(GROUP_INVITE,    MSG_AUTH_REQUIRED)           \
+    X(GROUP_ACCEPT,    MSG_AUTH_REQUIRED)           \
+    X(GROUP_DECLINE,   MSG_AUTH_REQUIRED)           \
+    X(GROUP_KICK,      MSG_AUTH_REQUIRED)           \
+    X(GROUP_LEAVE,     MSG_AUTH_REQUIRED)           \
+    X(GROUP_LIST,      MSG_AUTH_REQUIRED)           \
+    X(GROUP_MEMBERS,   MSG_AUTH_REQUIRED)           \
+    X(GROUP_MSG_SEND,  MSG_AUTH_REQUIRED)           \
+    X(GROUP_HISTORY,   MSG_AUTH_REQUIRED)           \
+    X(OFFLINE_ACK,     MSG_AUTH_REQUIRED)
 
 typedef enum {
     MSG_UNKNOWN = 0,
@@ -92,7 +99,7 @@ typedef enum {
 /* "LOGIN" -> MSG_LOGIN; không biết thì MSG_UNKNOWN. */
 msg_type_t  msg_type_from_str(const char *s);
 const char *msg_type_name(msg_type_t t);            /* MSG_LOGIN -> "LOGIN" */
-bool        msg_type_needs_auth(msg_type_t t);
+bool        msg_type_needs_auth(msg_type_t t);      /* true = MSG_AUTH_REQUIRED */
 
 /* ================================================================
  * 3. Request đã parse
@@ -125,7 +132,10 @@ bool msg_get_str (const msg_request_t *r, const char *key, const char **out);
 bool msg_get_int (const msg_request_t *r, const char *key, int64_t *out);
 bool msg_get_bool(const msg_request_t *r, const char *key, bool *out);
 
-/* Kiểm tra độ dài UTF-8 theo byte và theo ký tự, dùng cho validate field. */
+/* "data" có trường `key` (bất kể kiểu)? Dùng cho tham số tùy chọn: có mà sai kiểu thì phải báo lỗi. */
+bool msg_has(const msg_request_t *r, const char *key);
+
+/* Chuỗi là UTF-8 hợp lệ và có số ký tự (không phải byte) trong [min_chars, max_chars]. */
 bool msg_str_len_between(const char *s, size_t min_chars, size_t max_chars);
 
 /* ================================================================
@@ -136,13 +146,17 @@ bool msg_str_len_between(const char *s, size_t min_chars, size_t max_chars);
 
 typedef struct json_builder json_builder_t;         /* opaque */
 
+/*
+ * Hết bộ nhớ thì jb_object/jb_array trả NULL, và mọi hàm jb_* nhận NULL (ở vị trí cha
+ * hoặc con) cho qua mà không làm gì, nên handler không cần kiểm tra từng bước. Con bị
+ * từ chối vì cha NULL được giải phóng luôn, không rò rỉ.
+ */
 json_builder_t *jb_object(void);                    /* {} */
 json_builder_t *jb_array(void);                     /* [] */
 void jb_put_str (json_builder_t *o, const char *key, const char *v);
 void jb_put_int (json_builder_t *o, const char *key, int64_t v);
 void jb_put_bool(json_builder_t *o, const char *key, bool v);
-void jb_put_obj (json_builder_t *o, const char *key, json_builder_t *child);
-void jb_put_arr (json_builder_t *o, const char *key, json_builder_t *child);
+void jb_put_arr (json_builder_t *o, const char *key, json_builder_t *child);  /* mảng hoặc object con */
 void jb_add_obj (json_builder_t *arr, json_builder_t *child);
 void jb_add_str (json_builder_t *arr, const char *v);
 void jb_free(json_builder_t *j);                    /* chỉ khi chưa gắn vào cha */
@@ -173,8 +187,7 @@ char *msg_build_event(const char *evt_type, json_builder_t *data,
 /* {"type":"PONG"[,"id":..]} */
 char *msg_build_pong(const msg_request_t *ping, uint32_t *out_len);
 
-/* Tên mặc định cho mã lỗi, vd ERR_NOT_FRIENDS -> "ERR_NOT_FRIENDS". */
-const char *msg_err_name(err_code_t code);
+/* Thông báo mặc định cho mã lỗi, vd ERR_NOT_FRIENDS -> "Hai người chưa là bạn bè". */
 const char *msg_err_default_message(err_code_t code);
 
 /* ================================================================
@@ -194,8 +207,8 @@ int msg_push_event (net_conn_t *c, const char *evt_type, json_builder_t *data);
 
 /*
  * Handler của một lệnh. Tự validate data bằng msg_get_*, tự trả lời bằng
- * msg_reply_ok / msg_reply_error (đúng một lần). `session` là con trỏ
- * net_conn_get_data(c) (NULL nếu chưa đăng nhập).
+ * msg_reply_ok / msg_reply_error (đúng một lần). Người dùng của kết nối lấy bằng
+ * auth_conn_user(c) (auth.h); lệnh MSG_AUTH_REQUIRED luôn có.
  */
 typedef void (*msg_handler_t)(net_conn_t *c, const msg_request_t *req);
 
@@ -216,7 +229,8 @@ void msg_set_auth_fn(msg_auth_fn f);
  *   3. "PONG" từ client             -> bỏ qua (không trả lời)
  *   4. thiếu type/id, sai kiểu data -> ERR_BAD_REQUEST (PING được thiếu id)
  *      type lạ                      -> ERR_BAD_REQUEST
- *   5. needs_auth && chưa đăng nhập -> ERR_NOT_AUTHENTICATED
+ *   5. MSG_AUTH_REQUIRED mà chưa đăng nhập -> ERR_NOT_AUTHENTICATED
+ *      MSG_AUTH_ANON mà đã đăng nhập        -> ERR_BAD_REQUEST
  *   6. PING chưa có handler riêng   -> PONG (xử lý sẵn); HELLO xử lý sẵn:
  *      thương lượng mã hóa/nhịp PING rồi bật mã hóa cho kết nối (protocol-v2 4.2)
  *   7. gọi handler đã đăng ký       -> chưa đăng ký: ERR_INTERNAL

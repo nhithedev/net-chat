@@ -11,9 +11,9 @@ INC     := -Iinclude -I../common -IcJSON -I$(PGINC)
 BUILD   := build
 
 # net, msg, và mã dùng chung ở ../common (khung 12 byte, mã hóa)
-LIB_SRC := net msg frame cipher
+LIB_SRC := net msg frame cipher framelog
 LIB_OBJ := $(LIB_SRC:%=$(BUILD)/%.o) $(BUILD)/cJSON.o
-APP_SRC := store auth chat
+APP_SRC := store auth chat group
 APP_OBJ := $(APP_SRC:%=$(BUILD)/%.o)
 FAST_OBJ := $(LIB_SRC:%=$(BUILD)/fast/%.o) $(APP_SRC:%=$(BUILD)/fast/%.o) $(BUILD)/cJSON.o
 

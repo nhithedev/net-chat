@@ -13,44 +13,47 @@
 
 #define MSG_RATE_LIMIT_PER_SEC 20
 
+/* Hạn mức message/giây mỗi kết nối. NETCHAT_RATE_LIMIT=<n> đổi giá trị, 0 = không giới hạn
+ * (protocol-v2 mục 7). */
+static unsigned rate_limit(void)
+{
+    static long limit = -1;
+    if (limit < 0) {
+        const char *env = getenv("NETCHAT_RATE_LIMIT");
+        limit = (env && *env) ? strtol(env, NULL, 10) : MSG_RATE_LIMIT_PER_SEC;
+        if (limit < 0)
+            limit = MSG_RATE_LIMIT_PER_SEC;
+    }
+    return (unsigned)limit;
+}
+
 /* ================================================================
  * 1. Mã lỗi
  * ================================================================ */
 
 static const struct {
     err_code_t  code;
-    const char *name;
     const char *message;
 } ERR_TABLE[] = {
-    { ERR_BAD_REQUEST,       "ERR_BAD_REQUEST",       "Yêu cầu không hợp lệ" },
-    { ERR_NOT_AUTHENTICATED, "ERR_NOT_AUTHENTICATED", "Chưa đăng nhập" },
-    { ERR_PERMISSION,        "ERR_PERMISSION",        "Không đủ quyền" },
-    { ERR_NOT_FRIENDS,       "ERR_NOT_FRIENDS",       "Hai người chưa là bạn bè" },
-    { ERR_NOT_MEMBER,        "ERR_NOT_MEMBER",        "Không phải thành viên nhóm" },
-    { ERR_ALREADY_EXISTS,    "ERR_ALREADY_EXISTS",    "Đã tồn tại" },
-    { ERR_NOT_FOUND,         "ERR_NOT_FOUND",         "Không tìm thấy" },
-    { ERR_TOO_LARGE,         "ERR_TOO_LARGE",         "Vượt quá giới hạn kích thước" },
-    { ERR_RATE_LIMIT,        "ERR_RATE_LIMIT",        "Gửi quá nhanh" },
-    { ERR_PROTOCOL,          "ERR_PROTOCOL",          "Lỗi giao thức" },
-    { ERR_INTERNAL,          "ERR_INTERNAL",          "Lỗi phía server" },
-    { ERR_USER_NOT_FOUND,    "ERR_USER_NOT_FOUND",    "Tài khoản không tồn tại" },
-    { ERR_WRONG_PASSWORD,    "ERR_WRONG_PASSWORD",    "Sai mật khẩu" },
-    { ERR_TOKEN_INVALID,     "ERR_TOKEN_INVALID",     "Token không hợp lệ hoặc đã hết hạn" },
+    { ERR_BAD_REQUEST,       "Yêu cầu không hợp lệ" },
+    { ERR_NOT_AUTHENTICATED, "Chưa đăng nhập" },
+    { ERR_PERMISSION,        "Không đủ quyền" },
+    { ERR_NOT_FRIENDS,       "Hai người chưa là bạn bè" },
+    { ERR_NOT_MEMBER,        "Không phải thành viên nhóm" },
+    { ERR_ALREADY_EXISTS,    "Đã tồn tại" },
+    { ERR_NOT_FOUND,         "Không tìm thấy" },
+    { ERR_TOO_LARGE,         "Vượt quá giới hạn kích thước" },
+    { ERR_RATE_LIMIT,        "Gửi quá nhanh" },
+    { ERR_PROTOCOL,          "Lỗi giao thức" },
+    { ERR_INTERNAL,          "Lỗi phía server" },
+    { ERR_USER_NOT_FOUND,    "Tài khoản không tồn tại" },
+    { ERR_WRONG_PASSWORD,    "Sai mật khẩu" },
+    { ERR_TOKEN_INVALID,     "Token không hợp lệ hoặc đã hết hạn" },
 };
-
-static const size_t ERR_TABLE_N = sizeof ERR_TABLE / sizeof ERR_TABLE[0];
-
-const char *msg_err_name(err_code_t code)
-{
-    for (size_t i = 0; i < ERR_TABLE_N; i++)
-        if (ERR_TABLE[i].code == code)
-            return ERR_TABLE[i].name;
-    return "ERR_UNKNOWN";
-}
 
 const char *msg_err_default_message(err_code_t code)
 {
-    for (size_t i = 0; i < ERR_TABLE_N; i++)
+    for (size_t i = 0; i < sizeof ERR_TABLE / sizeof ERR_TABLE[0]; i++)
         if (ERR_TABLE[i].code == code)
             return ERR_TABLE[i].message;
     return "Lỗi không xác định";
@@ -67,8 +70,8 @@ static const char *const TYPE_NAMES[MSG_TYPE_COUNT] = {
 #undef X
 };
 
-static const bool TYPE_NEEDS_AUTH[MSG_TYPE_COUNT] = {
-    [MSG_UNKNOWN] = false,
+static const msg_auth_t TYPE_AUTH[MSG_TYPE_COUNT] = {
+    [MSG_UNKNOWN] = MSG_AUTH_ANY,
 #define X(name, auth) [MSG_##name] = (auth),
     MSG_TYPES(X)
 #undef X
@@ -91,7 +94,7 @@ const char *msg_type_name(msg_type_t t)
 
 bool msg_type_needs_auth(msg_type_t t)
 {
-    return (t > MSG_UNKNOWN && t < MSG_TYPE_COUNT) ? TYPE_NEEDS_AUTH[t] : false;
+    return (t > MSG_UNKNOWN && t < MSG_TYPE_COUNT) && TYPE_AUTH[t] == MSG_AUTH_REQUIRED;
 }
 
 /* ================================================================
@@ -166,11 +169,20 @@ void msg_request_free(msg_request_t *r)
 msg_type_t  msg_req_type(const msg_request_t *r) { return r->type; }
 const char *msg_req_id(const msg_request_t *r)   { return r->id; }
 
+/* Trường `key` của "data" nếu có. */
+static const cJSON *get_field(const msg_request_t *r, const char *key)
+{
+    return r->data ? cJSON_GetObjectItemCaseSensitive(r->data, key) : NULL;
+}
+
+bool msg_has(const msg_request_t *r, const char *key)
+{
+    return get_field(r, key) != NULL;
+}
+
 bool msg_get_str(const msg_request_t *r, const char *key, const char **out)
 {
-    if (!r->data)
-        return false;
-    cJSON *v = cJSON_GetObjectItemCaseSensitive(r->data, key);
+    const cJSON *v = get_field(r, key);
     if (!cJSON_IsString(v) || !v->valuestring)
         return false;
     *out = v->valuestring;
@@ -179,9 +191,7 @@ bool msg_get_str(const msg_request_t *r, const char *key, const char **out)
 
 bool msg_get_int(const msg_request_t *r, const char *key, int64_t *out)
 {
-    if (!r->data)
-        return false;
-    cJSON *v = cJSON_GetObjectItemCaseSensitive(r->data, key);
+    const cJSON *v = get_field(r, key);
     if (!cJSON_IsNumber(v))
         return false;
     double d = v->valuedouble;
@@ -194,9 +204,7 @@ bool msg_get_int(const msg_request_t *r, const char *key, int64_t *out)
 
 bool msg_get_bool(const msg_request_t *r, const char *key, bool *out)
 {
-    if (!r->data)
-        return false;
-    cJSON *v = cJSON_GetObjectItemCaseSensitive(r->data, key);
+    const cJSON *v = get_field(r, key);
     if (!cJSON_IsBool(v))
         return false;
     *out = cJSON_IsTrue(v);
@@ -251,21 +259,20 @@ void jb_put_bool(json_builder_t *o, const char *key, bool v)
 {
     cJSON_AddBoolToObject((cJSON *)o, key, v);
 }
-void jb_put_obj(json_builder_t *o, const char *key, json_builder_t *child)
-{
-    cJSON_AddItemToObject((cJSON *)o, key, (cJSON *)child);
-}
+/* Cha NULL (hết bộ nhớ) thì cJSON không nhận con: giải phóng con để khỏi rò rỉ. */
 void jb_put_arr(json_builder_t *o, const char *key, json_builder_t *child)
 {
-    cJSON_AddItemToObject((cJSON *)o, key, (cJSON *)child);
+    if (!cJSON_AddItemToObject((cJSON *)o, key, (cJSON *)child))
+        cJSON_Delete((cJSON *)child);
 }
 void jb_add_obj(json_builder_t *arr, json_builder_t *child)
 {
-    cJSON_AddItemToArray((cJSON *)arr, (cJSON *)child);
+    if (!cJSON_AddItemToArray((cJSON *)arr, (cJSON *)child))
+        cJSON_Delete((cJSON *)child);
 }
 void jb_add_str(json_builder_t *arr, const char *v)
 {
-    cJSON_AddItemToArray((cJSON *)arr, cJSON_CreateString(v ? v : ""));
+    jb_add_obj(arr, (json_builder_t *)cJSON_CreateString(v ? v : ""));
 }
 void jb_free(json_builder_t *j) { cJSON_Delete((cJSON *)j); }
 
@@ -435,7 +442,7 @@ static void handle_hello(net_conn_t *c, const msg_request_t *req)
     }
 
     int64_t ping_ms = HELLO_PING_DEFAULT_MS;
-    if (req->data && cJSON_GetObjectItemCaseSensitive(req->data, "ping_ms")) {
+    if (msg_has(req, "ping_ms")) {
         if (!msg_get_int(req, "ping_ms", &ping_ms)) {
             msg_reply_error(c, req, ERR_BAD_REQUEST, "\"ping_ms\" phải là số nguyên");
             return;
@@ -493,7 +500,7 @@ void msg_dispatch(net_conn_t *c, const char *payload, uint32_t len, void *userda
         return;
     }
 
-    if (!net_conn_rate_check(c, MSG_RATE_LIMIT_PER_SEC)) {
+    if (rate_limit() && !net_conn_rate_check(c, rate_limit())) {
         msg_reply_error(c, r, ERR_RATE_LIMIT, NULL);
         goto done;
     }
@@ -514,8 +521,13 @@ void msg_dispatch(net_conn_t *c, const char *payload, uint32_t len, void *userda
         goto done;
     }
 
-    if (msg_type_needs_auth(r->type) && !(g_auth_fn && g_auth_fn(c))) {
+    bool authed = g_auth_fn && g_auth_fn(c);
+    if (TYPE_AUTH[r->type] == MSG_AUTH_REQUIRED && !authed) {
         msg_reply_error(c, r, ERR_NOT_AUTHENTICATED, NULL);
+        goto done;
+    }
+    if (TYPE_AUTH[r->type] == MSG_AUTH_ANON && authed) {
+        msg_reply_error(c, r, ERR_BAD_REQUEST, "Đã đăng nhập");
         goto done;
     }
 

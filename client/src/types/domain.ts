@@ -1,23 +1,31 @@
-// Kiểu dữ liệu phía giao diện, bám schema.sql và protocol.md.
+// Kiểu dữ liệu phía giao diện, bám schema.sql và protocol-v2.md.
 // UI dùng camelCase; protocol dùng snake_case (display_name...).
-// TODO: lớp src/api/ sẽ đổi snake_case <-> camelCase khi nối server thật.
 
+import type activityEvents from '../lib/activityEvents.json'
 import type { ErrorCodeValue } from './protocol'
 
 export interface User {
   username: string
-  displayName: string
-  avatarUrl?: string // ext: users.avatar_url, chưa có trong protocol.md
-  bio?: string // ext: users.bio, chưa có trong protocol.md
+  displayName: string // protocol-v2.md chỉ có username + display_name (không có bio, avatar, last-seen)
 }
 
 export interface Friend extends User {
   online: boolean
-  lastSeenAt?: number // ext: users.last_seen_at (epoch ms), chỉ có ý nghĩa khi offline
 }
 
 // Quan hệ của người dùng hiện tại với một user khác (friendships + friend_requests).
 export type Relation = 'friend' | 'pending_out' | 'pending_in' | 'none'
+
+// Một kết quả của USER_SEARCH: online và quan hệ tính tại thời điểm tìm.
+export interface SearchUser extends Friend {
+  relation: Relation
+}
+
+export type UserSearchResult =
+  | { ok: true; users: SearchUser[]; total: number } // total = số người khớp, không tính phân trang
+  | { ok: false; error?: string }
+
+export type UserSearchFn = (query: string, offset: number, limit: number) => Promise<UserSearchResult>
 
 // Chỉ dùng cho mock đăng nhập: server thật không bao giờ trả mật khẩu.
 export interface Account extends User {
@@ -107,37 +115,18 @@ export interface ConversationSummary {
   online?: boolean // chỉ có ở hội thoại 1-1
 }
 
-// activity_logs.event (schema.sql) theo danh sách sự kiện ở spec.md F-LOG-1; không ghi nội dung tin.
-export type ActivityEvent =
-  | 'connect'
-  | 'register'
-  | 'login_ok'
-  | 'login_fail'
-  | 'logout'
-  | 'disconnect'
-  | 'timeout'
-  | 'protocol_error'
-  | 'friend_request'
-  | 'friend_accept'
-  | 'friend_reject'
-  | 'friend_cancel'
-  | 'friend_remove'
-  | 'group_create'
-  | 'group_invite'
-  | 'group_join'
-  | 'group_leave'
-  | 'group_kick'
-  | 'msg_send'
-  | 'group_msg_send'
+// Tên sự kiện lấy từ bảng duy nhất lib/activityEvents.json (khớp các dòng hoạt động của server, protocol-v2.md mục 9.6).
+export type ActivityEvent = keyof typeof activityEvents.events
 
-export type LogDetail = Record<string, string | number> // activity_logs.detail (jsonb)
+export type LogDetail = Record<string, string | number> // chỉ mã/id, không bao giờ có nội dung tin
 
 export interface ActivityLogEntry {
   id: number
-  ts: number // activity_logs.ts, epoch ms
-  connId?: number // activity_logs.conn_id (do Server C cấp)
-  username?: string // activity_logs.user_id đã đổi sang username; thiếu khi chưa xác thực
+  ts: number // epoch ms
+  connId?: number // conn_id do Server C cấp (lấy từ dòng HELLO của lõi), khớp conn=<n> trong server.log
+  username?: string
   event: ActivityEvent
+  dir?: 'sent' | 'received' // sent = việc chính client này làm; received = nhận EVT_* từ server
   detail?: LogDetail
 }
 
@@ -157,4 +146,4 @@ export type ActionResult =
 
 export type PasswordChangeResult =
   | { ok: true }
-  | { ok: false; code: 'wrong_password' | 'weak_password' | 'mismatch' | 'failed' }
+  | { ok: false; code: 'wrong_password' | 'weak_password' | 'mismatch' | 'failed'; error?: string }

@@ -4,10 +4,11 @@ import type { Tab } from '../../types/domain'
 import ConversationList from '../chat/ConversationList'
 import EmptyState from '../common/EmptyState'
 import FriendList from '../friends/FriendList'
+import FriendsShortcut from '../friends/FriendsShortcut'
 import GroupList from '../groups/GroupList'
 
 const emptyContent: Record<Tab, { title: string; text: string }> = {
-  messages: { title: 'Chưa có cuộc trò chuyện', text: 'Kết bạn để bắt đầu nhắn tin.' },
+  messages: { title: 'Chưa có cuộc trò chuyện', text: 'Chọn một người bạn để bắt đầu nhắn tin.' },
   friends: { title: 'Chưa có bạn bè', text: 'Thêm bạn để cùng trò chuyện.' },
   groups: { title: 'Chưa tham gia nhóm', text: 'Tạo nhóm hoặc chấp nhận một lời mời.' },
 }
@@ -40,7 +41,6 @@ export default function SidebarContent() {
         onInfo={actions.openFriendInfo}
         onAccept={actions.acceptFriend}
         onReject={actions.rejectFriend}
-        onCancel={state.live ? undefined : actions.cancelFriendRequest}
       />
     )
   }
@@ -66,5 +66,5 @@ export default function SidebarContent() {
     return <ConversationList conversations={conversations} activeKey={state.activeKey} onSelect={actions.openConversation} />
   }
 
-  return <EmptyState compact {...emptyContent[state.tab]} />
+  return <EmptyState compact {...emptyContent[state.tab]} action={state.tab === 'messages' ? <FriendsShortcut /> : undefined} />
 }

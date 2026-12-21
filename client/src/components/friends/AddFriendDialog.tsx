@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import usePagedSearch from '../../hooks/usePagedSearch'
+import useUserSearch from '../../hooks/useUserSearch'
 import { ErrorCode } from '../../types/protocol'
-import type { ActionResult, Friend } from '../../types/domain'
+import type { ActionResult, Relation, UserSearchFn } from '../../types/domain'
 import Avatar from '../common/Avatar'
+import Badge from '../common/Badge'
 import Button from '../common/Button'
 import Dialog from '../common/Dialog'
 import ListRow from '../common/ListRow'
@@ -11,8 +12,7 @@ import TextField from '../common/TextField'
 
 type AddFriendDialogProps = {
   open: boolean
-  users: Friend[]
-  loading?: boolean
+  search: UserSearchFn
   onClose: () => void
   onSubmit: (username: string) => ActionResult | Promise<ActionResult>
 }
@@ -23,14 +23,21 @@ const errorText: Record<string, string> = {
   self: 'Bạn không thể gửi lời mời cho chính mình.',
 }
 
+// Người đã là bạn hoặc đang có lời mời thì không mời lại được: hiện trạng thái thay vì cho chọn.
+const relationLabel: Record<Exclude<Relation, 'none'>, string> = {
+  friend: 'Bạn bè',
+  pending_out: 'Đã gửi lời mời',
+  pending_in: 'Đã mời bạn',
+}
+
 // Chỉ mount khi mở nên state tự reset mỗi lần mở lại.
 export default function AddFriendDialog({ open, ...props }: AddFriendDialogProps) {
   return open ? <AddFriendForm {...props} /> : null
 }
 
-function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDialogProps, 'open'>) {
-  // Ô nhập vừa là username gửi đi, vừa là từ khóa lọc danh sách gợi ý.
-  const picker = usePagedSearch(users)
+function AddFriendForm({ search, onClose, onSubmit }: Omit<AddFriendDialogProps, 'open'>) {
+  // Ô nhập vừa là username gửi đi, vừa là từ khóa tìm trong mọi người dùng đã đăng ký (kể cả đang offline).
+  const picker = useUserSearch(search)
   const [error, setError] = useState('')
   const username = picker.query.trim()
 
@@ -55,7 +62,7 @@ function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDial
       actions={
         <>
           <Button variant="ghost" onClick={onClose}>Hủy</Button>
-          <Button disabled={loading || sending || !username} onClick={() => void submit()}>Gửi lời mời</Button>
+          <Button disabled={sending || !username} onClick={() => void submit()}>Gửi lời mời</Button>
         </>
       }
     >
@@ -65,21 +72,27 @@ function AddFriendForm({ users, loading, onClose, onSubmit }: Omit<AddFriendDial
           value={picker.query}
           placeholder="Tìm theo tên hoặc username..."
           error={error}
-          onChange={(event) => picker.search(event.target.value)}
+          onChange={(event) => {
+            setError('')
+            picker.search(event.target.value)
+          }}
         />
-        <span className="subtle">{picker.total} người dùng gợi ý (có thể nhập username bất kỳ)</span>
+        <span className="subtle">
+          {picker.error || (picker.loading ? 'Đang tìm...' : `${picker.total} người dùng khớp (có thể nhập username bất kỳ)`)}
+        </span>
         <ul className="stack" data-gap="1">
-          {picker.visible.map((user) => (
+          {picker.users.map((user) => (
             <ListRow
               key={user.username}
               avatar={<Avatar name={user.displayName} size="small" online={user.online} />}
               title={user.displayName}
               subtitle={`@${user.username}`}
-              onClick={() => picker.search(user.username)}
+              trailing={user.relation === 'none' ? undefined : <Badge label={relationLabel[user.relation]} variant="muted" />}
+              onClick={user.relation === 'none' ? () => picker.search(user.username) : undefined}
             />
           ))}
         </ul>
-        {picker.visible.length === 0 && <p className="subtle">Không tìm thấy người dùng phù hợp.</p>}
+        {!picker.loading && !picker.error && picker.users.length === 0 && <p className="subtle">Không tìm thấy người dùng phù hợp.</p>}
         <Pagination page={picker.page} totalPages={picker.totalPages} onChange={picker.setPage} />
       </div>
     </Dialog>

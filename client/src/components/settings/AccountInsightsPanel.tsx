@@ -9,6 +9,7 @@ type AccountInsightsPanelProps = {
   friends: Friend[]
 }
 
+// Danh sách bạn bè (FRIEND_LIST). protocol-v2.md không có lệnh chặn nên không có danh sách chặn.
 export default function AccountInsightsPanel({ friends }: AccountInsightsPanelProps) {
   return (
     <div className="insights">

@@ -12,6 +12,7 @@ a.out
 # Debug / profiling
 core
 core.*
+!client/native/src/core.c
 vgcore.*
 *.gcda
 *.gcno
@@ -47,3 +48,6 @@ npm-debug.log*
 *~
 .DS_Store
 *:Zone.Identifier
+
+# Python
+__pycache__/

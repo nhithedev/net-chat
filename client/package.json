@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "lint": "oxlint",
+    "test:contract": "node --experimental-strip-types --no-warnings --test tests/contract/activity.test.ts tests/contract/rules.test.ts",
+    "check:activity": "python ../tools/audit/activity_check.py --static",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "electron:dev": "cross-env ELECTRON_DEV=1 electron ."

@@ -9,17 +9,16 @@ import './ProfilePanel.css'
 
 type ProfilePanelProps = {
   user: User
-  onSave: (updates: { displayName: string }) => Promise<ActionResult>
+  onSave: (displayName: string) => ActionResult | Promise<ActionResult>
   onPassword: () => void
   onLogout: () => void
 }
 
-// F-ACC-4: đổi tên hiển thị (UPDATE_PROFILE chỉ có display_name).
+// F-ACC-4: đổi tên hiển thị (UPDATE_PROFILE). protocol-v2.md không có bio, avatar, xóa tài khoản.
 export default function ProfilePanel({ user, onSave, onPassword, onLogout }: ProfilePanelProps) {
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(user.displayName)
   const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
 
   function startEditing() {
     setDisplayName(user.displayName)
@@ -28,9 +27,7 @@ export default function ProfilePanel({ user, onSave, onPassword, onLogout }: Pro
   }
 
   async function save() {
-    setSaving(true)
-    const result = await onSave({ displayName })
-    setSaving(false)
+    const result = await onSave(displayName)
     if (result.ok) {
       setError('')
       setEditing(false)
@@ -46,13 +43,13 @@ export default function ProfilePanel({ user, onSave, onPassword, onLogout }: Pro
           <Button shape="icon" variant="ghost" icon="edit" ariaLabel="Sửa hồ sơ" onClick={startEditing} />
         </div>
       )}
-      <Hero avatar={<Avatar name={user.displayName} src={user.avatarUrl} size="xlarge" online />} title={user.displayName} subtitle={`@${user.username}`} />
+      <Hero avatar={<Avatar name={user.displayName} size="xlarge" online />} title={user.displayName} subtitle={`@${user.username}`} />
       {editing ? (
         <div className="stack" data-gap="4">
           <TextField label="Tên hiển thị" value={displayName} error={error} onChange={(event) => setDisplayName(event.target.value)} />
           <div className="actions">
             <Button variant="ghost" onClick={() => setEditing(false)}>Hủy</Button>
-            <Button disabled={saving} onClick={() => void save()}>Lưu thay đổi</Button>
+            <Button onClick={() => void save()}>Lưu thay đổi</Button>
           </div>
         </div>
       ) : (

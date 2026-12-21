@@ -1,24 +1,27 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { describeError } from '../lib/errors'
 import { addUnique, removeBy } from '../lib/list'
-import type { NetchatResult } from '../lib/netchat'
+import { publishEvent, request } from '../lib/netchat'
 import type {
   ActionResult,
-  ActivityEvent,
   Conversation,
   DmConversation,
   Friend,
-  LogDetail,
+  GroupConversation,
+  Relation,
   Toast,
   UserMessage,
+  UserSearchResult,
 } from '../types/domain'
-import { ErrorCode, type ErrorCodeValue } from '../types/protocol'
+import { ErrorCode, Limits, type ErrorCodeValue } from '../types/protocol'
 
-// Bạn bè, người online và chat 1-1 với server thật (protocol-v2 mục 5.2-5.4).
+// Bạn bè, người online, chat 1-1 và tin offline với server thật (protocol-v2 mục 5.2-5.4, 5.6).
 // Chỉ hoạt động trong Electron; chạy trên trình duyệt thì useChatPrototype dùng dữ liệu giả.
 
 type Deps = {
   live: boolean
   me: string
+  names: MutableRefObject<Map<string, string>> // username -> display_name đã biết, dùng chung với useServerGroups
   activeKey: string | null
   conversations: Record<string, Conversation>
   setFriends: Dispatch<SetStateAction<Friend[]>>
@@ -26,35 +29,33 @@ type Deps = {
   setPendingOut: Dispatch<SetStateAction<Friend[]>>
   setOnlineUsers: Dispatch<SetStateAction<Friend[]>>
   setConversations: Dispatch<SetStateAction<Record<string, Conversation>>>
+  setOfflineCount: Dispatch<SetStateAction<number>>
+  setOfflineHasMore: Dispatch<SetStateAction<boolean>>
+  groupTitle: (groupId: number) => string // tên nhóm đã biết (tin offline của nhóm tới trước GROUP_LIST)
   showConversation: (key: string) => void
   hideConversation: (key: string) => void
   closeInfo: () => void
   addToast: (text: string, kind?: Toast['kind']) => void
-  track: (event: ActivityEvent, detail?: LogDetail) => void
 }
 
 type WireUser = { username: string; display_name: string; online?: boolean }
+type WireSearchUser = WireUser & { online: boolean; relation: Relation }
 type WireMessage = { msg_id: number; from: string; text: string; ts: number }
-type EventData = Partial<WireMessage> & { username?: string; display_name?: string }
+type WireOffline = WireMessage & { kind: 'direct' | 'group'; group_id?: number }
+type EventData = Partial<WireMessage> & { username?: string; display_name?: string; messages?: WireOffline[] }
 
 // Người dùng không phải bạn bè không có event online/offline nên phải hỏi lại định kỳ.
 const ONLINE_POLL_MS = 5000
 
 const errorText: Partial<Record<number, string>> = {
   [ErrorCode.NotFriends]: 'Hai người không còn là bạn bè.',
-  [ErrorCode.NotFound]: 'Không tìm thấy người dùng hoặc lời mời.',
   [ErrorCode.AlreadyExists]: 'Đã là bạn bè hoặc đã có lời mời đang chờ.',
   [ErrorCode.TooLarge]: 'Tin nhắn vượt quá 4000 byte.',
-  [ErrorCode.RateLimit]: 'Bạn thao tác quá nhanh.',
 }
 
 const dmKey = (username: string) => `dm:${username}`
 
-function request<T = Record<string, unknown>>(type: string, data?: object): Promise<NetchatResult<T>> {
-  const api = window.netchat
-  if (!api) return Promise.resolve({ ok: false, error: { code: -1, message: 'Không có lõi mạng' } })
-  return api.request<T>(type, data)
-}
+const groupKey = (groupId: number) => `group:${groupId}`
 
 const toMessage = (wire: WireMessage): UserMessage => ({
   msgId: wire.msg_id,
@@ -78,13 +79,13 @@ function newConversation(user: { username: string; displayName: string; online: 
 }
 
 export default function useServerChat(deps: Deps) {
-  const { live, me, setFriends, setPendingIn, setPendingOut, setOnlineUsers, setConversations, addToast, track } = deps
-  const names = useRef(new Map<string, string>()) // username -> display_name đã biết
+  const { live, me, names, setFriends, setPendingIn, setPendingOut, setOnlineUsers, setConversations, addToast } = deps
+  const seenOffline = useRef(new Set<number>()) // msg_id đã nhận qua EVT_OFFLINE_MSGS (server giao ít nhất một lần)
 
   const nameOf = (username: string) => names.current.get(username) ?? username
 
   function fail(error: { code: number; message: string }) {
-    addToast(errorText[error.code] ?? error.message, 'error')
+    addToast(describeError(error, errorText), 'error')
   }
 
   function patch(key: string, change: (conversation: Conversation) => Partial<Conversation>) {
@@ -108,6 +109,23 @@ export default function useServerChat(deps: Deps) {
     )
   }
 
+  // USER_SEARCH (protocol-v2 mục 5.2): tìm trong mọi user đã đăng ký, không riêng người đang online.
+  async function searchUsers(query: string, offset: number, limit: number): Promise<UserSearchResult> {
+    const res = await request<{ users: WireSearchUser[]; total: number }>('USER_SEARCH', { query, limit, offset })
+    if (!res.ok) return { ok: false, error: describeError(res.error, errorText) }
+    res.data.users.forEach((user) => names.current.set(user.username, user.display_name))
+    return {
+      ok: true,
+      total: res.data.total,
+      users: res.data.users.map((user) => ({
+        username: user.username,
+        displayName: user.display_name,
+        online: user.online,
+        relation: user.relation,
+      })),
+    }
+  }
+
   async function loadFriends() {
     const res = await request<{ friends: WireUser[]; pending_in: string[]; pending_out: string[] }>('FRIEND_LIST')
     if (!res.ok) return fail(res.error)
@@ -123,6 +141,18 @@ export default function useServerChat(deps: Deps) {
   async function refresh() {
     await loadOnline() // trước, để lời mời đang chờ có sẵn tên hiển thị
     await loadFriends()
+    // Tin offline có thể tới trước khi biết tên hiển thị: cập nhật tiêu đề các cuộc chat 1-1 đã tạo.
+    setConversations((current) => {
+      let changed = false
+      const next = { ...current }
+      for (const conversation of Object.values(current)) {
+        if (conversation.kind === 'dm' && nameOf(conversation.username) !== conversation.title) {
+          next[conversation.key] = { ...conversation, title: nameOf(conversation.username) }
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
   }
 
   // ---- chat 1-1 -----------------------------------------------------------
@@ -162,7 +192,7 @@ export default function useServerChat(deps: Deps) {
     return true
   }
 
-  // Nút "Ngắt kết nối": dừng cuộc trò chuyện, bên kia nhận EVT_CHAT_CLOSED.
+  // Nút "Đóng cuộc trò chuyện": dừng cuộc trò chuyện (không ngắt kết nối mạng), bên kia nhận EVT_CHAT_CLOSED.
   function closeChat(key: string) {
     const conversation = deps.conversations[key]
     if (conversation?.kind === 'dm') void request('CHAT_CLOSE', { with: conversation.username })
@@ -180,8 +210,7 @@ export default function useServerChat(deps: Deps) {
     patch(key, (conversation) => ({
       messages: conversation.messages.map((item) => (!item.system && item.msgId === localId ? { ...item, ...update } : item)),
     }))
-    if (res.ok) track('msg_send', { to: username })
-    else fail(res.error)
+    if (!res.ok) fail(res.error)
   }
 
   // ---- bạn bè -------------------------------------------------------------
@@ -195,7 +224,6 @@ export default function useServerChat(deps: Deps) {
       const code = res.error.code === ErrorCode.BadRequest ? ErrorCode.NotFound : (res.error.code as ErrorCodeValue)
       return { ok: false, code, error: res.error.message }
     }
-    track('friend_request', { to })
     addToast(`Đã gửi lời mời kết bạn tới ${nameOf(to)}.`)
     await loadFriends()
     return { ok: true }
@@ -204,7 +232,6 @@ export default function useServerChat(deps: Deps) {
   async function respond(user: Friend, accept: boolean) {
     const res = await request(accept ? 'FRIEND_ACCEPT' : 'FRIEND_REJECT', { from: user.username })
     if (res.ok) {
-      track(accept ? 'friend_accept' : 'friend_reject', { from: user.username })
       if (accept) addToast(`${user.displayName} đã trở thành bạn bè.`)
     } else fail(res.error)
     await loadFriends()
@@ -225,7 +252,6 @@ export default function useServerChat(deps: Deps) {
     if (!res.ok) return fail(res.error)
     dropFriend(friend.username)
     deps.closeInfo()
-    track('friend_remove', { username: friend.username })
     addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
   }
 
@@ -256,11 +282,54 @@ export default function useServerChat(deps: Deps) {
     })
   }
 
+  // ---- tin offline (protocol-v2 mục 5.6) --------------------------------------
+
+  // EVT_OFFLINE_MSGS tới ngay sau LOGIN/RESUME (kể cả rỗng). Xử lý xong phải OFFLINE_ACK, nếu không
+  // server không đánh dấu đã giao và gửi lại ở lần đăng nhập sau; vì vậy khử trùng theo msg_id.
+  function receiveOffline(messages: WireOffline[]) {
+    if (messages.length === 0) return
+    const fresh = messages.filter((message) => !seenOffline.current.has(message.msg_id))
+    fresh.forEach((message) => seenOffline.current.add(message.msg_id))
+
+    if (fresh.length > 0) {
+      setConversations((current) => {
+        const next = { ...current }
+        for (const wire of fresh) {
+          const isGroup = wire.kind === 'group' && wire.group_id !== undefined
+          const key = isGroup ? groupKey(wire.group_id as number) : dmKey(wire.from)
+          const conversation: Conversation =
+            next[key] ??
+            (isGroup
+              ? ({ key, kind: 'group', groupId: wire.group_id as number, title: deps.groupTitle(wire.group_id as number), peerStatus: 'ok', unread: 0, messages: [] } satisfies GroupConversation)
+              : newConversation({ username: wire.from, displayName: nameOf(wire.from), online: false }))
+          if (conversation.messages.some((item) => !item.system && item.msgId === wire.msg_id)) {
+            next[key] = conversation
+            continue
+          }
+          next[key] = {
+            ...conversation,
+            unread: deps.activeKey === key ? conversation.unread : conversation.unread + 1,
+            messages: [...conversation.messages, { ...toMessage(wire), displayName: nameOf(wire.from) }],
+          }
+        }
+        return next
+      })
+      deps.setOfflineCount((current) => current + fresh.length)
+    }
+    // Đầy một batch thì có thể còn nữa: server đẩy tiếp sau khi nhận ACK.
+    deps.setOfflineHasMore(messages.length >= Limits.offlineBatchMax)
+    const last = Math.max(...messages.map((message) => message.msg_id))
+    void request('OFFLINE_ACK', { up_to_msg_id: last })
+  }
+
   function handleEvent(type: string, data: EventData) {
     const username = data.username ?? data.from ?? ''
     if (data.display_name) names.current.set(username, data.display_name)
 
     switch (type) {
+      case 'EVT_OFFLINE_MSGS':
+        receiveOffline(data.messages ?? [])
+        break
       case 'EVT_MSG':
         receiveMessage(data as WireMessage)
         break
@@ -319,7 +388,10 @@ export default function useServerChat(deps: Deps) {
   useEffect(() => {
     const api = window.netchat
     if (!live || !api) return
-    const offEvent = api.onEvent((evt) => latest.current.handleEvent(evt.type, (evt.data ?? {}) as EventData))
+    const offEvent = api.onEvent((evt) => {
+      publishEvent(evt) // log hoạt động quan sát EVT_* qua đây (xem lib/netchat.ts)
+      latest.current.handleEvent(evt.type, (evt.data ?? {}) as EventData)
+    })
     const offStatus = api.onStatus(({ state }) => {
       if (state !== 'restored') return
       // Đợi một nhịp để lõi chuyển sang 'open' thì request mới được nhận.
@@ -340,6 +412,7 @@ export default function useServerChat(deps: Deps) {
     closeChat,
     send,
     sendFriendRequest,
+    searchUsers,
     acceptFriend: (user: Friend) => void respond(user, true),
     rejectFriend: (user: Friend) => void respond(user, false),
     removeFriend: (friend: Friend) => void removeFriend(friend),

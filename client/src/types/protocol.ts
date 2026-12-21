@@ -1,4 +1,4 @@
-// Mã lỗi theo protocol.md §6.
+// Mã lỗi theo protocol-v2.md mục 6.
 export const ErrorCode = {
   BadRequest: 1,
   NotAuthenticated: 2,
@@ -18,7 +18,7 @@ export const ErrorCode = {
 
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]
 
-// Giới hạn theo protocol.md §7 / spec.md §4.
+// Giới hạn theo protocol-v2.md mục 7 và chuc-nang.md.
 export const Limits = {
   usernamePattern: /^[a-z0-9_]{3,20}$/,
   displayNameMax: 30,
@@ -26,6 +26,9 @@ export const Limits = {
   passwordMax: 64,
   groupNameMax: 40,
   groupMembersMax: 100,
+  offlineBatchMax: 100, // số tin tối đa trong một EVT_OFFLINE_MSGS
+  searchQueryMax: 30, // số ký tự tối đa của `query` trong USER_SEARCH
+  searchLimitMax: 50, // `limit` tối đa của USER_SEARCH
 } as const
 
 export type KickReason = 'login_elsewhere' | 'timeout' | 'server_shutdown' | 'protocol_error'

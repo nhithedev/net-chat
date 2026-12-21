@@ -7,12 +7,11 @@ import ChangePasswordDialog from '../components/settings/ChangePasswordDialog'
 import LogoutDialog from '../components/settings/LogoutDialog'
 import ProfilePanel from '../components/settings/ProfilePanel'
 import useAccountPrototype from '../hooks/useAccountPrototype'
-import type { Account, Friend } from '../types/domain'
+import type { Account } from '../types/domain'
 import './UserLayout.css'
 
 type UserLayoutProps = {
   user: Account
-  friends: Friend[]
   onBack: () => void
   onUserChange: (account: Account) => void
   onLogout: () => void
@@ -20,7 +19,7 @@ type UserLayoutProps = {
 
 type DialogName = 'password' | 'logout'
 
-export default function UserLayout({ user, friends, onBack, onUserChange, onLogout }: UserLayoutProps) {
+export default function UserLayout({ user, onBack, onUserChange, onLogout }: UserLayoutProps) {
   const [dialog, setDialog] = useState<DialogName | null>(null)
   const { state, actions } = useAccountPrototype(user, { onLogout, onProfileChange: onUserChange })
   const closeDialog = () => setDialog(null)
@@ -39,7 +38,7 @@ export default function UserLayout({ user, friends, onBack, onUserChange, onLogo
           onPassword={() => setDialog('password')}
           onLogout={() => setDialog('logout')}
         />
-        <AccountInsightsPanel friends={friends} />
+        <AccountInsightsPanel friends={state.connections} />
       </div>
       <ChangePasswordDialog open={dialog === 'password'} onClose={closeDialog} onSubmit={actions.changePassword} />
       <LogoutDialog open={dialog === 'logout'} onClose={closeDialog} onConfirm={actions.logout} />

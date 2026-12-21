@@ -38,6 +38,29 @@
   font: 700 14px/20px var(--font);
 }
 
+.log-panel__tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--space-3);
+}
+
+.log-panel__tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+  font: 600 12px/18px var(--font);
+  cursor: pointer;
+}
+
+.log-panel__tab[aria-selected='true'] {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+
 .log-panel__list {
   min-height: 0;
   flex: 1;
@@ -48,7 +71,7 @@
 
 .log-line {
   display: grid;
-  grid-template-columns: 8ch 5ch minmax(0, 12ch) 15ch minmax(0, 1fr);
+  grid-template-columns: 8ch 5ch minmax(0, 12ch) 2ch 20ch minmax(0, 1fr);
   align-items: baseline;
   gap: var(--space-2);
   padding: 1px 0;
@@ -63,6 +86,10 @@
   color: var(--text);
 }
 
+.log-line__dir {
+  color: var(--text-subtle);
+}
+
 .log-line__event {
   width: fit-content;
   border-radius: var(--radius-sm);
@@ -73,4 +100,15 @@
 
 .log-line__detail {
   color: var(--text-subtle);
+}
+
+/* Thẻ "Mạng": đúng một dòng như trong file log của lõi; dòng bất thường (kết thúc "!!") đậm. */
+.log-net {
+  color: var(--text-muted);
+  white-space: pre;
+}
+
+.log-net[data-alert] {
+  color: var(--danger-strong);
+  font-weight: 700;
 }

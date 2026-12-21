@@ -31,8 +31,10 @@
     --accent-bright: #818cf8;
     --accent-soft: #e0e7ff;
     --accent-softer: #eef2ff;
-    --chat-mine: #4f46e5;
+    --chat-mine: var(--accent); /* cùng màu nút gửi */
     --chat-mine-text: #fff;
+    --chat-theirs: var(--accent-soft); /* tin của người kia: tím nhạt hợp với --chat-mine */
+    --chat-theirs-text: var(--accent-dark);
 
     /* Màu phụ, chỉ dùng cho badge chưa đọc. */
     --notify: #c2410c;

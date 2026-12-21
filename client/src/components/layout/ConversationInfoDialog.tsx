@@ -48,7 +48,6 @@ export default function ConversationInfoDialog({ currentUser, onInvite }: Conver
         onMessage={() => actions.openFriend(friend)}
         onRemove={actions.removeFriend}
         onSendRequest={(user) => actions.sendFriendRequest(user.username)}
-        onCancelRequest={state.live ? undefined : actions.cancelFriendRequest}
         onAcceptRequest={actions.acceptFriend}
       />
     </Dialog>

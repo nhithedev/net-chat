@@ -4,6 +4,7 @@ Dùng: python3 -I tests/integration.py <server> [<server-timeout-ngắn>]
 Mỗi test tự mở kết nối riêng, tự kiểm tra. Server được chạy trên cổng trống.
 """
 import json
+import os
 import select
 import socket
 import struct
@@ -36,9 +37,11 @@ class Server:
         self.port = free_port()
         # Log ra file (không phải pipe): pipe đầy sẽ làm server bị chặn ở fprintf.
         self.logfile = tempfile.TemporaryFile()
+        self.framelog_path = tempfile.mktemp(suffix=".log")     # NETCHAT_LOG
         self.proc = subprocess.Popen([exe, str(self.port)],
                                      stdout=subprocess.DEVNULL,
-                                     stderr=self.logfile)
+                                     stderr=self.logfile,
+                                     env=dict(os.environ, NETCHAT_LOG=self.framelog_path))
         for _ in range(100):                      # chờ server nghe cổng
             try:
                 socket.create_connection(("127.0.0.1", self.port), 0.2).close()
@@ -57,6 +60,9 @@ class Server:
         self.logfile.seek(0)
         self.log = self.logfile.read().decode()
         self.logfile.close()
+        with open(self.framelog_path, encoding="utf-8") as f:
+            self.framelog = f.read()
+        os.remove(self.framelog_path)
         # Tắt bằng SIGTERM phải thoát sạch (mã 0) và không có báo cáo sanitizer.
         problems = [l for l in self.log.splitlines()
                     if "Sanitizer" in l or "runtime error" in l or "SUMMARY" in l]
@@ -64,6 +70,23 @@ class Server:
             raise AssertionError(
                 f"server thoát mã {self.proc.returncode}; log:\n"
                 + "\n".join(problems[:10] or self.log.splitlines()[-10:]))
+
+
+def run_psql(test, sql):
+    """Chạy một câu SQL trong container PostgreSQL (netchat-db) để dựng tình huống mà
+    giao thức không tạo được. Trong WSL, `docker` của Docker Desktop có thể chỉ là file giả
+    báo "could not be found" (chưa bật WSL integration) trong khi `docker.exe` vẫn chạy được,
+    nên thử lần lượt cả hai; không cái nào chạy được thì bỏ qua test thay vì báo lỗi."""
+    errors = []
+    for exe in ("docker", "docker.exe"):
+        try:
+            subprocess.run([exe, "exec", "netchat-db", "psql", "-U", "chat", "-d", "chat",
+                            "-v", "ON_ERROR_STOP=1", "-c", sql],
+                           check=True, capture_output=True, timeout=30)
+            return
+        except (OSError, subprocess.SubprocessError) as e:
+            errors.append(f"{exe}: {e}")
+    test.skipTest("không chạy được psql trong container netchat-db (%s)" % "; ".join(errors))
 
 
 HEADER = struct.Struct(">III")          # length, seq, ack (protocol-v2 mục 2)
@@ -388,21 +411,6 @@ class NetTest(unittest.TestCase):
         self.assertEqual((r["type"], r["id"], r["error"]["code"]),
                          ("FRIEND_LIST_RES", "c-3", 2))
 
-    def test_command_without_handler_is_internal_error(self):
-        # GROUP_LIST cần đăng nhập và chưa có handler (nhóm chưa làm)
-        c = self.client()
-        user = uname("nohandler")
-        for i, (t, d) in enumerate([("REGISTER", {"username": user, "password": "123456",
-                                                  "display_name": "X"}),
-                                    ("LOGIN", {"username": user, "password": "123456"})]):
-            c.send_msg({"type": t, "id": f"c-{i}", "data": d})
-            self.assertTrue(c.recv_msg()["ok"])
-        c.recv_msg()                                  # EVT_OFFLINE_MSGS
-        c.send_msg({"type": "GROUP_LIST", "id": "c-4", "data": {}})
-        r = c.recv_msg()
-        self.assertEqual(r["type"], "GROUP_LIST_RES")
-        self.assertEqual(r["error"]["code"], 11)
-
     def test_ping_with_data_and_without_id(self):
         c = self.client()
         c.send_msg({"type": "PING", "data": {"t": 1}})
@@ -536,9 +544,8 @@ class AuthTest(unittest.TestCase):
         evt = c.recv_msg()
         self.assertEqual(evt, {"type": "EVT_OFFLINE_MSGS", "data": {"messages": []}})
         # đã xác thực: lệnh cần đăng nhập không còn ERR_NOT_AUTHENTICATED
-        # (GROUP_LIST chưa có handler nên trả ERR_INTERNAL; chỉ cần khác lỗi 2)
-        c.send_msg({"type": "GROUP_LIST", "id": "c-3"})
-        self.assertNotEqual(c.recv_msg()["error"]["code"], 2)
+        c.send_msg({"type": "ONLINE_LIST", "id": "c-3"})
+        self.assertTrue(c.recv_msg()["ok"])
 
     def test_register_duplicate(self):
         c = self.client()
@@ -583,8 +590,8 @@ class AuthTest(unittest.TestCase):
         a.expect_closed()
         # kết nối mới vẫn dùng được sau khi kết nối cũ đóng
         b.recv_msg()
-        b.send_msg({"type": "GROUP_LIST", "id": "c-9"})
-        self.assertNotEqual(b.recv_msg()["error"]["code"], 2)
+        b.send_msg({"type": "ONLINE_LIST", "id": "c-9"})
+        self.assertTrue(b.recv_msg()["ok"])
 
     def login(self, c, user, pw="123456"):
         self.register(c, user)
@@ -625,9 +632,8 @@ class AuthTest(unittest.TestCase):
         a.close()
         time.sleep(0.3)
         # giả lập hết 60 giây: sửa thẳng hạn trong DB
-        subprocess.run(["docker", "exec", "netchat-db", "psql", "-U", "chat", "-d", "chat",
-                        "-c", f"UPDATE sessions SET expires_at = now() - interval '1 second' "
-                              f"WHERE token = '{token}'"], check=True, capture_output=True)
+        run_psql(self, f"UPDATE sessions SET expires_at = now() - interval '1 second' "
+                       f"WHERE token = '{token}'")
         b = self.client()
         r = self.call(b, "RESUME", {"token": token}, "r-1")
         self.assertEqual(r["error"]["code"], 1003)
@@ -684,38 +690,6 @@ class AuthTest(unittest.TestCase):
         r = self.call(c, "LOGIN", {"username": an_name, "password": "123456"}, "l-1")
         self.assertTrue(r["ok"], r)
 
-    def test_change_password(self):
-        c = self.client()
-        name = uname("cp_user")
-        token = self.login(c, name)
-        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "sai_roi", "new_password": "abcdef"}, "p-1")
-        self.assertEqual(r["error"]["code"], 1002)
-        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "123456", "new_password": "abc"}, "p-2")
-        self.assertEqual(r["error"]["code"], 1)
-        r = self.call(c, "CHANGE_PASSWORD", {"old_password": "123456", "new_password": "abcdef"}, "p-3")
-        self.assertEqual((r["type"], r["ok"], r.get("data", {})), ("CHANGE_PASSWORD_RES", True, {}))
-        d = self.client()
-        r = self.call(d, "LOGIN", {"username": name, "password": "123456"}, "l-1")
-        self.assertEqual(r["error"]["code"], 1002)
-        r = self.call(d, "LOGIN", {"username": name, "password": "abcdef"}, "l-2")
-        self.assertTrue(r["ok"], r)
-
-    def test_update_profile_visible_to_friends(self):
-        an, binh = self.client(), self.client()
-        an_name, binh_name = uname("up_an"), uname("up_binh")
-        self.login(an, an_name)
-        self.login(binh, binh_name)
-        self.call(an, "FRIEND_REQUEST", {"to": binh_name}, "f-1")
-        binh.recv_msg()
-        self.call(binh, "FRIEND_ACCEPT", {"from": an_name}, "f-2")
-        an.recv_msg()
-        r = self.call(an, "UPDATE_PROFILE", {"display_name": ""}, "u-1")
-        self.assertEqual(r["error"]["code"], 1)
-        r = self.call(an, "UPDATE_PROFILE", {"display_name": "An Mới"}, "u-2")
-        self.assertEqual((r["type"], r["ok"], r["data"]), ("UPDATE_PROFILE_RES", True, {"display_name": "An Mới"}))
-        r = self.call(binh, "FRIEND_LIST", {}, "f-3")
-        self.assertEqual([f["display_name"] for f in r["data"]["friends"]], ["An Mới"])
-
     def test_logout_requires_login(self):
         c = self.client()
         r = self.call(c, "LOGOUT", {}, "o-1")
@@ -730,8 +704,8 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(r["error"]["code"], 1)
 
 
-class FriendChatTest(unittest.TestCase):
-    """ONLINE_LIST, bạn bè và chat 1-1 giữa hai kết nối thật."""
+class ChatCase(unittest.TestCase):
+    """Nền chung: một server, nhiều kết nối đã đăng nhập, gọi request và chờ event."""
 
     @classmethod
     def setUpClass(cls):
@@ -740,12 +714,6 @@ class FriendChatTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.stop()
-
-    def setUp(self):
-        FriendChatTest.seq = getattr(FriendChatTest, "seq", 0) + 1
-        self.a = ("fa%d_%s" % (self.seq, RUN_ID))[:20]
-        self.b = ("fb%d_%s" % (self.seq, RUN_ID))[:20]
-        self.ca, self.cb = self.login(self.a), self.login(self.b)
 
     def login(self, user, register=True):
         c = Client(self.server.port)
@@ -775,11 +743,24 @@ class FriendChatTest(unittest.TestCase):
                     return c.events.pop(i)["data"]
             c.events.append(c.recv_msg())
 
+    def make_friends(self, ca, a, cb, b):
+        self.assertEqual(self.code(ca, "FRIEND_REQUEST", to=b), 0)
+        self.assertEqual(self.event(cb, "EVT_FRIEND_REQUEST")["from"], a)
+        self.assertEqual(self.code(cb, "FRIEND_ACCEPT", **{"from": a}), 0)
+        self.assertEqual(self.event(ca, "EVT_FRIEND_ACCEPTED")["username"], b)
+
+
+class FriendChatTest(ChatCase):
+    """ONLINE_LIST, bạn bè và chat 1-1 giữa hai kết nối thật."""
+
+    def setUp(self):
+        FriendChatTest.seq = getattr(FriendChatTest, "seq", 0) + 1
+        self.a = ("fa%d_%s" % (self.seq, RUN_ID))[:20]
+        self.b = ("fb%d_%s" % (self.seq, RUN_ID))[:20]
+        self.ca, self.cb = self.login(self.a), self.login(self.b)
+
     def befriend(self):
-        self.assertEqual(self.code(self.ca, "FRIEND_REQUEST", to=self.b), 0)
-        self.assertEqual(self.event(self.cb, "EVT_FRIEND_REQUEST")["from"], self.a)
-        self.assertEqual(self.code(self.cb, "FRIEND_ACCEPT", **{"from": self.a}), 0)
-        self.assertEqual(self.event(self.ca, "EVT_FRIEND_ACCEPTED")["username"], self.b)
+        self.make_friends(self.ca, self.a, self.cb, self.b)
 
     def test_online_list(self):
         users = [u["username"] for u in self.call(self.ca, "ONLINE_LIST")["data"]["users"]]
@@ -830,12 +811,398 @@ class FriendChatTest(unittest.TestCase):
         history = self.call(again, "CHAT_OPEN", **{"with": self.a})["data"]["history"]
         self.assertEqual(history[-1]["text"], "sau")
 
+    def sync(self, c):
+        """Một request chạy xong thì mọi event server đã xếp trước đó cho c cũng đã tới."""
+        self.call(c, "FRIEND_LIST")
+
+    def test_chat_close_stops_chat_on_both_sides(self):
+        self.befriend()
+        self.call(self.ca, "CHAT_OPEN", **{"with": self.b})
+        self.call(self.cb, "CHAT_OPEN", **{"with": self.a})
+        self.assertEqual(self.code(self.ca, "CHAT_CLOSE", **{"with": self.b}), 0)
+        self.assertEqual(self.event(self.cb, "EVT_CHAT_CLOSED")["username"], self.a)
+        # Bên kia đã dừng chat nên đóng lại lần nữa không báo lại.
+        self.assertEqual(self.code(self.ca, "CHAT_CLOSE", **{"with": self.b}), 0)
+        self.sync(self.cb)
+        self.assertEqual([m for m in self.cb.events if m["type"] == "EVT_CHAT_CLOSED"], [])
+        # a thoát sau khi chat đã dừng: b chỉ thấy bạn offline, không có EVT_PEER_DISCONNECTED.
+        self.call(self.ca, "LOGOUT")
+        self.assertEqual(self.event(self.cb, "EVT_USER_OFFLINE")["username"], self.a)
+        self.sync(self.cb)
+        self.assertEqual([m for m in self.cb.events if m["type"] == "EVT_PEER_DISCONNECTED"], [])
+
     def test_message_limits(self):
         self.befriend()
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text=""), 1)
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4000), 0)
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="x" * 4001), 8)
         self.assertEqual(self.code(self.ca, "MSG_SEND", to=self.b, text="ộ" * 2000), 8)
+
+
+class UserSearchTest(ChatCase):
+    """USER_SEARCH: tìm trong mọi user đã đăng ký (kể cả offline), kèm online và quan hệ."""
+
+    def setUp(self):
+        # Mỗi test một tiền tố riêng ("s<n>_<RUN_ID>") để tìm theo đó không lẫn user của test khác
+        # hay của lần chạy trước (user và quan hệ bạn bè nằm lại trong DB).
+        UserSearchTest.n = getattr(UserSearchTest, "n", 0) + 1
+        self.kw = "s%d_%s" % (self.n, RUN_ID)
+        self.me, self.ann, self.bob, self.cat = ("%s_%s" % (self.kw, s) for s in ("me", "ann", "bob", "cat"))
+        self.cme, self.cann = self.login(self.me), self.login(self.ann)
+        cbob = self.login(self.bob)                # đã đăng ký rồi ngắt kết nối: offline nhưng vẫn tìm thấy
+        self.call(cbob, "LOGOUT")
+        self.assertTrue(cbob.expect_closed())
+        self.ccat = self.login(self.cat)
+
+    def search(self, query=None, **extra):
+        if query is not None:
+            extra["query"] = query
+        res = self.call(self.cme, "USER_SEARCH", **extra)
+        self.assertTrue(res["ok"], res)
+        return res["data"]
+
+    def names(self, query, **extra):
+        return [u["username"] for u in self.search(query, **extra)["users"]]
+
+    def test_finds_offline_users_and_excludes_self(self):
+        data = self.search(self.kw)
+        self.assertEqual([u["username"] for u in data["users"]], [self.ann, self.bob, self.cat])
+        self.assertEqual(data["total"], 3)
+        self.assertEqual({u["username"]: u["online"] for u in data["users"]},
+                         {self.ann: True, self.bob: False, self.cat: True})
+        self.assertEqual(data["users"][0]["display_name"], self.ann)
+
+    def test_relation(self):
+        self.make_friends(self.cme, self.me, self.cann, self.ann)
+        self.assertEqual(self.code(self.cme, "FRIEND_REQUEST", to=self.bob), 0)
+        self.assertEqual(self.code(self.ccat, "FRIEND_REQUEST", to=self.me), 0)
+        rel = {u["username"]: u["relation"] for u in self.search(self.kw)["users"]}
+        self.assertEqual(rel, {self.ann: "friend", self.bob: "pending_out", self.cat: "pending_in"})
+
+    def test_case_insensitive_and_display_name(self):
+        self.assertEqual(self.names(self.kw.upper() + "_ANN"), [self.ann])
+        other = Client(self.server.port)
+        self.addCleanup(other.close)
+        name = "%s_zed" % self.kw
+        self.call(other, "REGISTER", username=name, password="123456", display_name="Trần Quỳnh Chi")
+        self.assertIn(name, self.names("quỳnh"))
+        self.assertIn(name, self.names("TRẦN QUỲNH"))
+
+    def test_ordering_exact_then_prefix_then_name(self):
+        # "aaa" đứng trước "ann" theo chữ cái nhưng chỉ khớp qua display_name; "annex" khớp tiền tố.
+        other = Client(self.server.port)
+        self.addCleanup(other.close)
+        aaa, annex = "%s_aaa" % self.kw, "%s_annex" % self.kw
+        self.call(other, "REGISTER", username=aaa, password="123456", display_name=self.ann)
+        self.call(other, "REGISTER", username=annex, password="123456", display_name="annex")
+        self.assertEqual(self.names(self.ann), [self.ann, annex, aaa])
+        self.assertEqual(self.names(self.kw + "_b"), [self.bob])
+
+    def test_paging(self):
+        first = self.search(self.kw, limit=2)
+        self.assertEqual(([u["username"] for u in first["users"]], first["total"]), ([self.ann, self.bob], 3))
+        second = self.search(self.kw, limit=2, offset=2)
+        self.assertEqual(([u["username"] for u in second["users"]], second["total"]), ([self.cat], 3))
+        beyond = self.search(self.kw, offset=100)
+        self.assertEqual((beyond["users"], beyond["total"]), ([], 3))
+
+    def test_like_wildcards_are_literal(self):
+        self.assertEqual(self.search(self.kw[:2] + "%")["total"], 0)
+        self.assertEqual(self.search("%")["total"], 0)
+        self.assertEqual(self.search("\\")["total"], 0)
+        self.assertEqual(self.search(self.kw[:-1] + "_")["total"], 0)           # "_" không phải ký tự đại diện
+
+    def test_defaults_and_empty_query(self):
+        data = self.search()                      # không tham số: mọi user, tối đa 20
+        self.assertTrue(data["total"] >= 3)
+        self.assertEqual(len(data["users"]), min(20, data["total"]))
+        self.assertNotIn(self.me, [u["username"] for u in data["users"]])
+        self.assertEqual(self.search("")["total"], data["total"])
+
+    def test_bad_requests(self):
+        for bad in ({"query": 5}, {"query": "x" * 31}, {"query": "ộ" * 31},     # 30 ký tự, không phải byte
+                    {"limit": 0}, {"limit": 51}, {"limit": "5"}, {"offset": -1}, {"offset": 1.5}):
+            self.assertEqual(self.code(self.cme, "USER_SEARCH", **bad), 1, bad)
+        self.assertEqual(self.code(self.cme, "USER_SEARCH", query="ộ" * 30, limit=50), 0)
+
+    def test_requires_login(self):
+        c = Client(self.server.port)
+        self.addCleanup(c.close)
+        self.assertEqual(self.code(c, "USER_SEARCH", query="a"), 2)
+
+
+class OfflineTest(ChatCase):
+    """Tin 1-1 gửi lúc người nhận offline: EVT_OFFLINE_MSGS và OFFLINE_ACK."""
+
+    def setUp(self):
+        OfflineTest.n = getattr(OfflineTest, "n", 0) + 1
+        self.a = ("oa%d_%s" % (self.n, RUN_ID))[:20]
+        self.b = ("ob%d_%s" % (self.n, RUN_ID))[:20]
+        self.ca, self.cb = self.login(self.a), self.login(self.b)
+        self.make_friends(self.ca, self.a, self.cb, self.b)
+
+    def test_offline_delivered_at_least_once_until_acked(self):
+        self.call(self.cb, "LOGOUT")
+        sent = [self.call(self.ca, "MSG_SEND", to=self.b, text="tin %d" % i)["data"] for i in range(2)]
+        self.assertFalse(any(s["delivered"] for s in sent))
+
+        # Đăng nhập lại: nhận cả hai, nhưng chưa ACK nên lần sau vẫn nhận lại.
+        again = self.login(self.b, register=False)
+        msgs = self.event(again, "EVT_OFFLINE_MSGS")["messages"]
+        self.assertEqual([m["msg_id"] for m in msgs], [s["msg_id"] for s in sent])
+        self.assertEqual(msgs[0]["kind"], "direct")
+        self.assertEqual((msgs[0]["from"], msgs[0]["text"]), (self.a, "tin 0"))
+        again.close()
+
+        third = self.login(self.b, register=False)
+        msgs = self.event(third, "EVT_OFFLINE_MSGS")["messages"]
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(self.code(third, "OFFLINE_ACK", up_to_msg_id=msgs[-1]["msg_id"]), 0)
+        third.close()
+
+        fourth = self.login(self.b, register=False)
+        self.assertEqual(self.event(fourth, "EVT_OFFLINE_MSGS")["messages"], [])
+
+    def test_offline_batch_is_capped_to_one_frame(self):
+        # 18 tin x 4000 byte không vừa một khung 65536 byte: batch phải được cắt, phần còn
+        # lại đến ở batch kế sau OFFLINE_ACK, không tin nào bị mất hay đứng chờ mãi.
+        self.call(self.cb, "LOGOUT")
+        ids = []
+        for i in range(18):
+            if i == 9:
+                time.sleep(1.1)                   # chia hai nhịp để không chạm 20 message/giây
+            r = self.call(self.ca, "MSG_SEND", to=self.b, text=str(i % 10) * 4000)
+            ids.append(r["data"]["msg_id"])
+        again = self.login(self.b, register=False)
+        got = self.event(again, "EVT_OFFLINE_MSGS")["messages"]
+        self.assertTrue(0 < len(got) < 18)
+        while len(got) < 18:
+            self.assertEqual(self.code(again, "OFFLINE_ACK", up_to_msg_id=got[-1]["msg_id"]), 0)
+            batch = self.event(again, "EVT_OFFLINE_MSGS")["messages"]
+            self.assertTrue(batch)
+            got += batch
+        self.assertEqual([m["msg_id"] for m in got], ids)
+
+    def test_ack_only_covers_the_batch_that_was_sent(self):
+        self.call(self.cb, "LOGOUT")
+        first = self.call(self.ca, "MSG_SEND", to=self.b, text="một")["data"]
+        again = self.login(self.b, register=False)
+        self.assertEqual(len(self.event(again, "EVT_OFFLINE_MSGS")["messages"]), 1)
+        later = self.call(self.ca, "MSG_SEND", to=self.b, text="hai")["data"]   # b đang online
+        self.assertTrue(later["delivered"])
+        self.assertEqual(self.code(again, "OFFLINE_ACK", up_to_msg_id=10 ** 15), 0)
+        again.close()
+        # Mốc ACK quá lớn bị cắt về batch đã gửi: tin "một" đã giao, tin "hai" đã giao lúc online.
+        last = self.login(self.b, register=False)
+        self.assertEqual(self.event(last, "EVT_OFFLINE_MSGS")["messages"], [])
+        self.assertEqual(self.code(last, "OFFLINE_ACK", up_to_msg_id=-1), 1)
+
+
+class GroupTest(ChatCase):
+    """Nhóm chat: tạo, mời, vào, đuổi, rời, nhắn, tin offline của nhóm."""
+
+    def setUp(self):
+        GroupTest.n = getattr(GroupTest, "n", 0) + 1
+        self.a, self.b, self.c = [("g%s%d_%s" % (x, self.n, RUN_ID))[:20] for x in "abc"]
+        self.ca, self.cb, self.cc = self.login(self.a), self.login(self.b), self.login(self.c)
+        self.make_friends(self.ca, self.a, self.cb, self.b)    # c không phải bạn của ai
+
+    def new_group(self, name="nhóm thử"):
+        r = self.call(self.ca, "GROUP_CREATE", name=name)
+        self.assertTrue(r["ok"])
+        return r["data"]["group_id"]
+
+    def join_b(self, gid):
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_GROUP_INVITE")["group_id"], gid)
+        members = self.call(self.cb, "GROUP_ACCEPT", group_id=gid)["data"]["members"]
+        self.assertEqual([m["username"] for m in members], [self.a, self.b])
+        self.assertEqual(self.event(self.ca, "EVT_GROUP_JOINED"), {"group_id": gid, "username": self.b})
+
+    def test_create_validation(self):
+        self.assertEqual(self.code(self.ca, "GROUP_CREATE", name=""), 1)
+        self.assertEqual(self.code(self.ca, "GROUP_CREATE", name="x" * 41), 1)
+        self.assertEqual(self.code(self.ca, "GROUP_CREATE", name="x" * 40), 0)
+
+    def test_invite_rules(self):
+        gid = self.new_group()
+        self.assertEqual(self.code(self.cb, "GROUP_INVITE", group_id=gid, username=self.a), 5)  # b chưa vào nhóm
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.c), 4)  # không phải bạn
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username="khong_ton_tai"), 7)
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.b), 0)
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.b), 6)  # đã mời rồi
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=10 ** 12, username=self.b), 5)
+        lst = self.call(self.cb, "GROUP_LIST")["data"]
+        self.assertEqual(lst["groups"], [])
+        self.assertEqual(lst["invites"], [{"group_id": gid, "name": "nhóm thử", "from": self.a}])
+
+    def test_decline_then_invite_again(self):
+        gid = self.new_group()
+        self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.b)
+        self.assertEqual(self.code(self.cb, "GROUP_DECLINE", group_id=gid), 0)
+        self.assertEqual(self.code(self.cb, "GROUP_DECLINE", group_id=gid), 7)
+        self.assertEqual(self.code(self.cb, "GROUP_ACCEPT", group_id=gid), 7)
+        self.assertEqual(self.code(self.ca, "GROUP_INVITE", group_id=gid, username=self.b), 0)
+
+    def test_group_chat_and_history(self):
+        gid = self.new_group()
+        self.join_b(gid)
+        sent = self.call(self.cb, "GROUP_MSG_SEND", group_id=gid, text="chào cả nhóm")["data"]
+        got = self.event(self.ca, "EVT_GROUP_MSG")
+        self.assertEqual((got["group_id"], got["msg_id"], got["from"], got["text"]),
+                         (gid, sent["msg_id"], self.b, "chào cả nhóm"))
+        self.assertEqual(self.code(self.cc, "GROUP_MSG_SEND", group_id=gid, text="lén"), 5)
+        self.assertEqual(self.code(self.cc, "GROUP_HISTORY", group_id=gid), 5)
+        self.assertEqual(self.code(self.cc, "GROUP_MEMBERS", group_id=gid), 5)
+        self.assertEqual(self.code(self.ca, "GROUP_MSG_SEND", group_id=gid, text="x" * 4001), 8)
+        history = self.call(self.ca, "GROUP_HISTORY", group_id=gid)["data"]["history"]
+        self.assertEqual([m["text"] for m in history], ["chào cả nhóm"])
+        members = self.call(self.ca, "GROUP_MEMBERS", group_id=gid)["data"]["members"]
+        self.assertTrue(all(m["online"] for m in members))
+        self.assertEqual(self.call(self.ca, "GROUP_LIST")["data"]["groups"],
+                         [{"group_id": gid, "name": "nhóm thử", "owner": self.a}])
+        # người gửi không nhận lại tin của chính mình
+        self.cb.send_msg({"type": "PING", "id": "p"})
+        self.assertNotIn("EVT_GROUP_MSG", [m["type"] for m in self.drain_until_pong(self.cb)])
+
+    def drain_until_pong(self, c):
+        msgs = []
+        while True:
+            m = c.recv_msg()
+            if m["type"] == "PONG":
+                return msgs
+            msgs.append(m)
+
+    def test_kick_and_leave(self):
+        gid = self.new_group()
+        self.join_b(gid)
+        self.assertEqual(self.code(self.cb, "GROUP_KICK", group_id=gid, username=self.a), 3)   # không phải owner
+        self.assertEqual(self.code(self.cc, "GROUP_KICK", group_id=gid, username=self.a), 5)
+        self.assertEqual(self.code(self.ca, "GROUP_KICK", group_id=gid, username=self.c), 7)    # c không ở trong nhóm
+        self.assertEqual(self.code(self.ca, "GROUP_KICK", group_id=gid, username=self.a), 1)    # owner tự đuổi mình
+        self.assertEqual(self.code(self.ca, "GROUP_KICK", group_id=gid, username=self.b), 0)
+        self.assertEqual(self.event(self.cb, "EVT_GROUP_KICKED"), {"group_id": gid})
+        self.assertEqual(self.code(self.cb, "GROUP_MSG_SEND", group_id=gid, text="x"), 5)
+        # mời lại, vào lại, rồi tự rời: owner nhận EVT_GROUP_LEFT
+        self.join_b(gid)
+        self.assertEqual(self.code(self.cb, "GROUP_LEAVE", group_id=gid), 0)
+        self.assertEqual(self.event(self.ca, "EVT_GROUP_LEFT"), {"group_id": gid, "username": self.b})
+        self.assertEqual(self.code(self.cb, "GROUP_LEAVE", group_id=gid), 5)
+
+    def test_owner_leaves_transfers_then_group_is_deleted(self):
+        gid = self.new_group()
+        self.join_b(gid)
+        self.assertEqual(self.code(self.ca, "GROUP_LEAVE", group_id=gid), 0)
+        self.assertEqual(self.event(self.cb, "EVT_GROUP_LEFT"), {"group_id": gid, "username": self.a})
+        self.assertEqual(self.call(self.cb, "GROUP_LIST")["data"]["groups"][0]["owner"], self.b)
+        self.assertEqual(self.code(self.cb, "GROUP_LEAVE", group_id=gid), 0)     # hết người: nhóm bị xóa
+        self.assertEqual(self.code(self.ca, "GROUP_HISTORY", group_id=gid), 5)
+
+    def test_group_message_offline(self):
+        gid = self.new_group()
+        self.join_b(gid)
+        self.call(self.cb, "LOGOUT")
+        one = self.call(self.ca, "GROUP_MSG_SEND", group_id=gid, text="b offline")["data"]
+        again = self.login(self.b, register=False)
+        msgs = self.event(again, "EVT_OFFLINE_MSGS")["messages"]
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual((msgs[0]["kind"], msgs[0]["group_id"], msgs[0]["msg_id"], msgs[0]["text"]),
+                         ("group", gid, one["msg_id"], "b offline"))
+        self.assertEqual(self.code(again, "OFFLINE_ACK", up_to_msg_id=one["msg_id"]), 0)
+        again.close()
+        last = self.login(self.b, register=False)
+        self.assertEqual(self.event(last, "EVT_OFFLINE_MSGS")["messages"], [])
+
+    def test_no_offline_for_member_who_was_kicked(self):
+        gid = self.new_group()
+        self.join_b(gid)
+        self.call(self.cb, "LOGOUT")
+        self.call(self.ca, "GROUP_MSG_SEND", group_id=gid, text="b chưa kịp đọc")
+        self.code(self.ca, "GROUP_KICK", group_id=gid, username=self.b)
+        again = self.login(self.b, register=False)
+        self.assertEqual(self.event(again, "EVT_OFFLINE_MSGS")["messages"], [])
+
+
+class AccountTest(ChatCase):
+    def test_change_password_and_profile(self):
+        user = uname("acc")
+        c = self.login(user)
+        self.assertEqual(self.code(c, "CHANGE_PASSWORD", old_password="sai_roi", new_password="654321"), 1002)
+        self.assertEqual(self.code(c, "CHANGE_PASSWORD", old_password="123456", new_password="ngan"), 1)
+        self.assertEqual(self.code(c, "CHANGE_PASSWORD", old_password="123456", new_password="654321"), 0)
+        r = self.call(c, "UPDATE_PROFILE", display_name="Tên mới")
+        self.assertEqual(r["data"]["display_name"], "Tên mới")
+        self.assertEqual(self.code(c, "UPDATE_PROFILE", display_name=""), 1)
+        c.close()
+
+        d = Client(self.server.port)
+        self.addCleanup(d.close)
+        self.assertEqual(self.call(d, "LOGIN", username=user, password="123456")["error"]["code"], 1002)
+        ok = self.call(d, "LOGIN", username=user, password="654321")
+        self.assertEqual(ok["data"]["display_name"], "Tên mới")
+
+
+class FrameLogTest(unittest.TestCase):
+    """Log khung của server (NETCHAT_LOG) và công cụ đối chiếu tools/audit/merge.py."""
+
+    MERGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "audit", "merge.py")
+
+    def run_session(self):
+        srv = Server(SERVER)
+        c = Client(srv.port)
+        for i in range(3):
+            c.send_msg({"type": "PING", "id": "k-%d" % i})
+            self.assertEqual(c.recv_msg()["type"], "PONG")
+        c.close()
+        time.sleep(0.3)                       # chờ server thấy kết nối đóng
+        srv.stop()
+        return srv.framelog
+
+    def test_every_frame_is_logged_with_seq_and_type(self):
+        log = self.run_session()
+        lines = log.splitlines()
+        rx = [l for l in lines if " RX seq=" in l]
+        tx = [l for l in lines if " TX seq=" in l]
+        self.assertEqual([l.split(" seq=")[1].split()[0] for l in rx], ["1", "2", "3"])
+        self.assertEqual([l.split(" seq=")[1].split()[0] for l in tx], ["1", "2", "3"])
+        self.assertTrue(all(l.endswith("type=PING") for l in rx))
+        self.assertTrue(all(l.endswith("type=PONG") for l in tx))
+        self.assertTrue(any("CLOSE tx_seq=3 rx_seq=3 unsent_bytes=0" in l for l in lines))
+
+    def merge(self, server_log, client_log):
+        with tempfile.TemporaryDirectory() as d:
+            sp, cp = os.path.join(d, "s.log"), os.path.join(d, "c.log")
+            for path, text in ((sp, server_log), (cp, client_log)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            return subprocess.run([sys.executable, "-I", self.MERGE, sp, cp],
+                                  capture_output=True, text=True)
+
+    @staticmethod
+    def mirror(log, drop=None):
+        """Dựng log 'phía client' từ log server: TX <-> RX; bỏ khung server gửi có seq == drop."""
+        out = []
+        for l in log.splitlines():
+            if " TX seq=" in l and drop is not None and " seq=%d " % drop in l:
+                continue                                  # khung này "không tới" client
+            if " TX seq=" in l:
+                out.append(l.replace(" TX seq=", " RX seq="))
+            elif " RX seq=" in l:
+                out.append(l.replace(" RX seq=", " TX seq="))
+        return "\n".join(out) + "\n"
+
+    def test_merge_reports_nothing_when_both_sides_agree(self):
+        log = self.run_session()
+        r = self.merge(log, self.mirror(log))
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_merge_names_the_lost_frame(self):
+        log = self.run_session()
+        r = self.merge(log, self.mirror(log, drop=2))
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stdout, r"LOST S->C conn=\d+ seq=2 type=PONG")
+        self.assertNotIn("seq=1 ", r.stdout)
+        self.assertNotIn("seq=3 ", r.stdout)
 
 
 class TimeoutTest(unittest.TestCase):
