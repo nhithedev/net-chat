@@ -12,6 +12,7 @@ a.out
 # Debug / profiling
 core
 core.*
+!client/native/src/core.c
 vgcore.*
 *.gcda
 *.gcno
