@@ -55,15 +55,6 @@ CREATE TABLE friendships (
 );
 CREATE INDEX friendships_high_idx ON friendships (user_high);
 
--- mở rộng: chặn người dùng
-CREATE TABLE user_blocks (
-    blocker_id bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    blocked_id bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (blocker_id, blocked_id),
-    CHECK (blocker_id <> blocked_id)
-);
-
 -- --------------------------------------------------- hội thoại (1-1 và nhóm)
 
 CREATE TABLE conversations (
