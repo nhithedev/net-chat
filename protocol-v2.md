@@ -22,7 +22,7 @@ React (renderer) ──IPC──> Electron main ──pipe──> netchat-core (
 - Đường dữ liệu giữa client và server chỉ có **TCP thuần** tại cổng mặc định `9000`. Không có HTTP, không có WebSocket.
 - Kiểm tra được: `grep -rE "node:net|fetch\(|WebSocket|XMLHttpRequest" client/src client/electron` không có kết quả.
 - Server chạy trong WSL (Linux, vì dùng `epoll`); PostgreSQL chạy bằng Docker (`docker compose up -d db`, cổng 5432).
-- `netchat-core` cũng là chương trình Linux, build và chạy trong WSL; Electron (Windows) khởi chạy nó bằng `wsl.exe --exec` và dùng stdin/stdout của `wsl.exe` làm pipe nhị phân (mục 10.5). Lõi kết nối `127.0.0.1:9000`, cùng máy với server.
+- `netchat-core` cũng là chương trình Linux, build và chạy trong WSL; Electron (Windows) khởi chạy nó bằng `wsl.exe --exec` và dùng stdin/stdout của `wsl.exe` làm pipe nhị phân (mục 10.5). Lõi kết nối `127.0.0.1:9000`, cùng máy với server; để chạy client trên máy khác trong LAN, đặt biến môi trường `NETCHAT_SERVER="<IP máy server>[:cổng]"` khi mở Electron (main dùng làm `host`/`port` mặc định cho `connect`).
 
 ---
 
@@ -734,6 +734,7 @@ Main giữ bảng `id → Promise` (tiền tố `c-`), đưa `token` cho lõi kh
 | Giao diện | `cd client && npm install && npm run build` (kiểm tra: `npm run typecheck`, `npm run lint`) |
 | Electron | `cd client && npm run electron:dev -- --profile=1` (chạy `npm run dev` trước; thêm một cửa sổ `--profile=2`) |
 | Kết nối Windows ↔ WSL | Lõi chạy trong WSL nên kết nối `127.0.0.1:9000` ngay trong WSL; không cần chuyển cổng |
+| Client trên máy khác (LAN) | `NETCHAT_SERVER=<IP>:9000`; máy server bật WSL `networkingMode=mirrored` (hoặc `netsh portproxy`) và mở tường lửa cổng 9000 |
 
 ---
 

@@ -210,7 +210,7 @@ export default function useServerChat(deps: Deps) {
     const message: UserMessage = { msgId: localId, from: me, text, ts: Date.now(), delivered: false, sending: true }
     patch(key, (conversation) => ({ messages: [...conversation.messages, message] }))
 
-    const res = await request<{ msg_id: number; ts: number; delivered: boolean }>('MSG_SEND', { to: username, text })
+     const res = await request<{ msg_id: number; ts: number; delivered: boolean }>('MSG_SEND', { to: username, text })
     const update: Partial<UserMessage> = res.ok
       ? { msgId: res.data.msg_id, ts: res.data.ts, delivered: res.data.delivered, sending: false }
       : { sending: false, failed: true }

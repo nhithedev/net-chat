@@ -48,8 +48,24 @@ function resolveLogFile() {
   return shouldUseWsl() ? toWslPath(file) : file
 }
 
+/**
+ * Địa chỉ server: NETCHAT_SERVER="host[:port]" để nối tới server trên máy khác trong LAN.
+ * Không đặt thì để core-link dùng mặc định 127.0.0.1:9000.
+ */
+function serverAddress() {
+  const raw = (process.env.NETCHAT_SERVER || '').trim()
+  if (!raw) return {}
+  const m = /^([^:\s]+)(?::(\d{1,5}))?$/.exec(raw)
+  if (!m) {
+    console.error(`[netchat] NETCHAT_SERVER không hợp lệ: "${raw}" (dạng đúng: 192.168.1.25:9000)`)
+    return {}
+  }
+  const port = m[2] ? Number(m[2]) : 9000
+  return { host: m[1], port }
+}
+
 let win = null
-let link = null
+let link = null // link là đối tượng cầu nối giữa Electron main và lõi C
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
@@ -78,7 +94,7 @@ function setupCoreLink() {
   })
 
   // Renderer chỉ gọi những kênh này qua preload; không có quyền ra mạng.
-  ipcMain.handle('netchat:connect', (_e, opts) => link.connect(opts))
+  ipcMain.handle('netchat:connect', (_e, opts) => link.connect({ ...serverAddress(), ...opts }))
   ipcMain.handle('netchat:disconnect', () => link.disconnect())
   ipcMain.handle('netchat:session', () => link.getSession())
   ipcMain.handle('netchat:request', (_e, type, data) => link.request(type, data))
