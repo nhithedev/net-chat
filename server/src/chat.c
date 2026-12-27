@@ -127,11 +127,35 @@ static void online_cb(const char *username, const char *display_name, void *ud)
     jb_add_obj(ud, o);
 }
 
+struct online_sum {
+    int      count;
+    uint32_t hash;
+};
+
+static void online_sum_cb(const char *username, const char *display_name, void *ud)
+{
+    (void)display_name;
+    struct online_sum *s = ud;
+    s->count++;
+    for (const char *p = username; *p; p++)
+        s->hash = (s->hash ^ (uint8_t)*p) * 16777619u;
+    s->hash = (s->hash ^ '/') * 16777619u;
+}
+
 static void handle_online_list(net_conn_t *c, const msg_request_t *req)
 {
     json_builder_t *d = jb_object(), *arr = jb_array();
     store_online_each(online_cb, arr);
     jb_put_arr(d, "users", arr);
+    /* Giao diện hỏi lại mỗi 5 giây: chỉ ghi khi danh sách đổi so với lần trước. */
+    store_user_t *me = auth_conn_user(c);
+    struct online_sum sum = { 0, 2166136261u };
+    store_online_each(online_sum_cb, &sum);
+    if (!store_failed() && (sum.hash != me->online_hash || me->conn != me->online_conn)) {
+        me->online_hash = sum.hash;
+        me->online_conn = me->conn;
+        net_log(c, "xem người đang online user=%s số người=%d", me->username, sum.count);
+    }
     msg_reply_ok(c, req, d);
 }
 
@@ -187,6 +211,8 @@ static void handle_user_search(net_conn_t *c, const msg_request_t *req)
     }
     jb_put_arr(d, "users", arr);
     jb_put_int(d, "total", total);
+    if (!store_failed())
+        net_log(c, "tìm người dùng user=%s số kết quả=%lld", me->username, total);
     msg_reply_ok(c, req, d);
 }
 
@@ -320,6 +346,9 @@ static void handle_friend_list(net_conn_t *c, const msg_request_t *req)
     jb_put_arr(d, "friends", fr);
     jb_put_arr(d, "pending_in", in);
     jb_put_arr(d, "pending_out", out);
+    if (!store_failed())
+        net_log(c, "xem danh sách bạn bè user=%s bạn=%d (online=%d) lời mời đến=%d đã gửi=%d", me->username,
+                jb_count(fr, NULL), jb_count(fr, "online"), jb_count(in, NULL), jb_count(out, NULL));
     msg_reply_ok(c, req, d);
 }
 
@@ -377,6 +406,8 @@ static void handle_chat_open(net_conn_t *c, const msg_request_t *req)
     json_builder_t *d = jb_object(), *arr = jb_array();
     store_msg_history(me->username, with, CHAT_HISTORY_LIMIT, chat_history_cb, arr);
     jb_put_arr(d, "history", arr);
+    if (!store_failed())
+        net_log(c, "mở chat: %s - %s, lịch sử %d tin", me->username, with, jb_count(arr, NULL));
     msg_reply_ok(c, req, d);
 }
 

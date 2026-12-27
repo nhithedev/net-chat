@@ -274,6 +274,14 @@ void jb_add_str(json_builder_t *arr, const char *v)
 {
     jb_add_obj(arr, (json_builder_t *)cJSON_CreateString(v ? v : ""));
 }
+int jb_count(const json_builder_t *arr, const char *key)
+{
+    int n = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, (const cJSON *)arr)
+        n += !key || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(it, key));
+    return n;
+}
 void jb_free(json_builder_t *j) { cJSON_Delete((cJSON *)j); }
 
 /* In root ra chuỗi malloc'd rồi hủy root. */
@@ -391,14 +399,45 @@ static int send_and_free(net_conn_t *c, char *json)
     return rc;
 }
 
+static msg_who_fn    g_who_fn;
+static bool        (*g_failed_fn)(void);
+static void        (*g_reset_fn)(void);
+
 int msg_reply_ok(net_conn_t *c, const msg_request_t *req, json_builder_t *data)
 {
+    if (g_failed_fn && g_failed_fn()) {         /* đọc database lỗi: không báo "thành công" rỗng */
+        jb_free(data);
+        return msg_reply_error(c, req, ERR_INTERNAL, NULL);
+    }
     return send_and_free(c, msg_build_ok(req, data, NULL));
+}
+
+/* Một dòng cho mọi yêu cầu thất bại. Chỉ ghi lệnh, tên đăng nhập và mã lỗi, không ghi nội dung. */
+static void log_failure(net_conn_t *c, const msg_request_t *req, err_code_t code,
+                        const char *message)
+{
+    char who[32] = "";
+    const char *name = g_who_fn ? g_who_fn(c) : NULL;
+    if (!name && req)                                   /* REGISTER/LOGIN: tên do client gửi */
+        msg_get_str(req, "username", &name);
+    if (name) {
+        snprintf(who, sizeof who, " user=%.20s", name);
+        for (char *p = who + 6; *p; p++)                /* không cho chèn dòng giả vào log */
+            if ((unsigned char)*p <= ' ')
+                *p = '?';
+    }
+    net_log(c, "thất bại: %.24s%s mã=%d (%s)", req && req->type_str ? req->type_str : "?", who,
+            (int)code, message ? message : msg_err_default_message(code));
 }
 
 int msg_reply_error(net_conn_t *c, const msg_request_t *req,
                     err_code_t code, const char *message)
 {
+    if (g_failed_fn && g_failed_fn()) {         /* "không tìm thấy"... lúc này là sai nguyên nhân */
+        code = ERR_INTERNAL;
+        message = NULL;
+    }
+    log_failure(c, req, code, message);
     return send_and_free(c, msg_build_error(req, code, message, NULL));
 }
 
@@ -476,6 +515,13 @@ static void handle_hello(net_conn_t *c, const msg_request_t *req)
 static msg_handler_t g_handlers[MSG_TYPE_COUNT];
 static msg_auth_fn   g_auth_fn;
 
+void msg_set_hooks(msg_who_fn who, bool (*failed)(void), void (*reset)(void))
+{
+    g_who_fn = who;
+    g_failed_fn = failed;
+    g_reset_fn = reset;
+}
+
 void msg_register_handler(msg_type_t t, msg_handler_t h)
 {
     if (t > MSG_UNKNOWN && t < MSG_TYPE_COUNT)
@@ -492,6 +538,8 @@ void msg_dispatch(net_conn_t *c, const char *payload, uint32_t len, void *userda
     (void)userdata;
 
     err_code_t err;
+    if (g_reset_fn)
+        g_reset_fn();
     msg_request_t *r = msg_parse(payload, len, &err);
     if (!r) {
         net_log(c, "payload không phải JSON object hợp lệ");
@@ -534,6 +582,7 @@ void msg_dispatch(net_conn_t *c, const char *payload, uint32_t len, void *userda
     if (g_handlers[r->type]) {
         g_handlers[r->type](c, r);
     } else if (r->type == MSG_PING) {
+        net_log(c, "nhận PING, trả PONG");
         send_and_free(c, msg_build_pong(r, NULL));
     } else if (r->type == MSG_HELLO) {
         handle_hello(c, r);

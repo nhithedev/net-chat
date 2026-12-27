@@ -2,7 +2,7 @@ import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateA
 import { describeError } from '../lib/errors'
 import { withNotice } from '../lib/notice'
 import { addUnique, removeBy } from '../lib/list'
-import { publishEvent, request } from '../lib/netchat'
+import { request } from '../lib/netchat'
 import type {
   ActionResult,
   Conversation,
@@ -388,7 +388,6 @@ export default function useServerChat(deps: Deps) {
     const api = window.netchat
     if (!live || !api) return
     const offEvent = api.onEvent((evt) => {
-      publishEvent(evt) // log hoạt động quan sát EVT_* qua đây (xem lib/netchat.ts)
       latest.current.handleEvent(evt.type, (evt.data ?? {}) as EventData)
     })
     const offStatus = api.onStatus(({ state }) => {

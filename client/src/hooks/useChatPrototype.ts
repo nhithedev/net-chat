@@ -46,7 +46,7 @@ import type {
   UserMessage,
   UserSearchResult,
 } from '../types/domain'
-import { hasServer, publishEvent, simulate } from '../lib/netchat'
+import { hasServer } from '../lib/netchat'
 import useServerChat from './useServerChat'
 import useServerGroups from './useServerGroups'
 import useToasts from './useToasts'
@@ -97,7 +97,7 @@ function buildInviteConversation(invite: GroupInvite): GroupInviteConversation {
 
 // State của màn chat. Trong Electron (live) bạn bè, chat 1-1, nhóm và tin offline đi qua server thật
 // (useServerChat, useServerGroups). Trên trình duyệt chạy nhánh giả lập bên dưới theo cùng quy tắc của
-// server (mocks/rules.ts) và báo lại bằng simulate() để log hoạt động giống hệt.
+// server (mocks/rules.ts).
 export default function useChatPrototype(currentUser: Account, connectionStatus: ConnectionStatus = 'open') {
   const live = hasServer()
   const hasDemoData = !live && currentUser.username === 'demo'
@@ -399,10 +399,8 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
         // Như MSG_SEND_RES: delivered chỉ true khi người nhận đang có kết nối, không thì tin nằm chờ ở server.
         const delivered = isDelivered(isOnline(conversation.username, conversation.online))
         resolve({ sending: false, delivered })
-        simulate('MSG_SEND', { to: conversation.username, text }, { ok: true, data: { msg_id: message.msgId, ts: message.ts, delivered } })
       } else if (conversation.kind === 'group') {
         resolve({ sending: false, delivered: true }) // nhóm: ok nghĩa là đã lưu và đẩy cho thành viên online
-        simulate('GROUP_MSG_SEND', { group_id: conversation.groupId, text }, { ok: true, data: { msg_id: message.msgId } })
       }
     }, SEND_ACK_MS)
   }
@@ -412,13 +410,11 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
   function acceptFriend(user: Friend) {
     setPendingIn((current) => removeBy(current, (item) => item.username, user.username))
     setFriends((current) => addUnique(current, user, (item) => item.username))
-    simulate('FRIEND_ACCEPT', { from: user.username })
     addToast(`${user.displayName} đã trở thành bạn bè.`)
   }
 
   function rejectFriend(user: Friend) {
     setPendingIn((current) => removeBy(current, (item) => item.username, user.username))
-    simulate('FRIEND_REJECT', { from: user.username })
   }
 
   // Giả lập bạn bè lên/xuống mạng (thay cho EVT_USER_ONLINE/OFFLINE).
@@ -442,13 +438,11 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       pendingOut: pendingOut.map((item) => item.username),
     })
     if (failure) {
-      simulate('FRIEND_REQUEST', { to }, { ok: false, error: { code: failure.code } })
       // Server trả BadRequest cho "tự mời mình" và cho username sai định dạng; giao diện hiểu là 'self'/"không tìm thấy".
       return { ok: false, code: to === currentUser.username ? 'self' : (failure.code as ErrorCodeValue) }
     }
     const user = userDirectory.find((item) => item.username === to) as Friend
     setPendingOut((current) => [...current, user])
-    simulate('FRIEND_REQUEST', { to })
     addToast(`Đã gửi lời mời kết bạn tới ${user.displayName}.`)
     return { ok: true }
   }
@@ -464,7 +458,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
   function removeFriend(friend: Friend) {
     setFriends((current) => removeBy(current, (item) => item.username, friend.username))
     afterFriendRemoved()
-    simulate('FRIEND_REMOVE', { username: friend.username })
     addToast(`Đã hủy kết bạn với ${friend.displayName}.`)
   }
 
@@ -503,7 +496,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       [selfMember],
       `${currentUser.displayName} đã tạo nhóm`,
     )
-    simulate('GROUP_CREATE', { name: cleanName }, { ok: true, data: { group_id: nextGroupId.current } })
     addToast(`Đã tạo nhóm ${cleanName}.`)
     return { ok: true }
   }
@@ -518,7 +510,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       `${currentUser.displayName} đã vào nhóm`,
     )
     setInvites((current) => removeBy(current, (item) => item.groupId, invite.groupId))
-    simulate('GROUP_ACCEPT', { group_id: invite.groupId })
     addToast(`Đã tham gia nhóm ${invite.name}.`)
   }
 
@@ -526,7 +517,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     if (live) return serverGroups.declineInvite()
     if (!activeInvite) return
     setInvites((current) => removeBy(current, (item) => item.groupId, activeInvite.groupId))
-    simulate('GROUP_DECLINE', { group_id: activeInvite.groupId })
     closeConversation()
     addToast('Đã từ chối lời mời nhóm.')
   }
@@ -550,7 +540,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
       if (!waiting?.delete(invitee.username)) return
       setMembers((current) => (current[groupId] ? { ...current, [groupId]: addUnique(current[groupId], invitee, (item) => item.username) } : current))
       if (conversations[groupKey(groupId)]) appendMessage(groupKey(groupId), systemMessage(`${invitee.displayName} đã vào nhóm`))
-      publishEvent({ type: 'EVT_GROUP_JOINED', data: { group_id: groupId, username: invitee.username } })
     }, INVITE_ACCEPT_MS)
   }
 
@@ -572,12 +561,10 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
         targetIsMemberOrInvited: activeGroupMembers.some((member) => member.username === username) || waiting.has(username),
       })
       if (failure || !target) {
-        simulate('GROUP_INVITE', { group_id: activeGroupId, username }, { ok: false, error: { code: failure?.code ?? ErrorCode.NotFound } })
         failures.push(`${target?.displayName ?? username}: ${describeError({ code: failure?.code ?? ErrorCode.NotFound, message: '' })}`)
         continue
       }
       waiting.add(username)
-      simulate('GROUP_INVITE', { group_id: activeGroupId, username })
       invited.push(target.displayName)
       scheduleInviteAcceptance(activeGroupId, { username, displayName: target.displayName, online: target.online })
     }
@@ -592,11 +579,9 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     const group = groups.find((item) => item.groupId === activeGroupId)
     const failure = groupKickError(currentUser.username, group?.owner ?? '', member.username, activeGroupMembers.map((item) => item.username))
     if (failure) {
-      simulate('GROUP_KICK', { group_id: activeGroupId, username: member.username }, { ok: false, error: { code: failure.code } })
       return addToast(describeError({ code: failure.code, message: '' }), 'error')
     }
     removeMember(activeGroupId, member, `${member.displayName} đã bị xóa khỏi nhóm`)
-    simulate('GROUP_KICK', { group_id: activeGroupId, username: member.username })
     addToast(`Đã xóa ${member.displayName} khỏi nhóm.`)
   }
 
@@ -606,7 +591,6 @@ export default function useChatPrototype(currentUser: Account, connectionStatus:
     if (live) return serverGroups.leave(groupId, title)
     setGroups((current) => removeBy(current, (group) => group.groupId, groupId))
     leaveToTab('messages')
-    simulate('GROUP_LEAVE', { group_id: groupId })
     addToast(`Đã rời nhóm ${title}.`)
   }
 

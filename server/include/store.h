@@ -30,6 +30,9 @@ typedef struct {
     char         salt[STORE_SALT_HEX_LEN + 1]; /* salt riêng cho mỗi user, hex */
     char         hash[STORE_HASH_HEX_LEN + 1];
     net_conn_t  *conn;                  /* kết nối đang đăng nhập, NULL = offline */
+    unsigned     online_hash;           /* ONLINE_LIST lần ghi log gần nhất */
+    net_conn_t  *online_conn;
+    bool         logged_out;            /* đã LOGOUT: đóng kết nối thì không giữ phiên */
 } store_user_t;
 
 typedef enum {
@@ -39,6 +42,11 @@ typedef enum {
     STORE_NOT_FOUND,                    /* không có user / lời mời / quan hệ tương ứng */
     STORE_FULL                          /* nhóm đã đủ STORE_GROUP_MAX người */
 } store_status_t;
+
+/* Có lệnh SQL nào lỗi (mất database...) kể từ lần xóa gần nhất không. Dùng để không trả lời
+ * nhầm "thành công" / "không tìm thấy" khi thật ra không đọc được dữ liệu. */
+bool store_failed(void);
+void store_clear_failed(void);
 
 /* Tạo user; mật khẩu được băm SHA-256 + salt riêng, không lưu bản rõ. */
 store_status_t store_user_create(const char *username, const char *display_name,

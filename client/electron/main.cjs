@@ -2,6 +2,14 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const fs = require('fs')
 const path = require('path')
 const { createCoreLink } = require('./core-link.cjs')
+const { describeRequest, describeEvent, describeStatus } = require('./activity-log.cjs')
+
+// Nạp client/.env (nếu có) vào process.env. Biến đã đặt sẵn trong terminal được ưu tiên hơn file.
+try {
+  process.loadEnvFile(path.join(__dirname, '../.env'))
+} catch (err) {
+  if (err.code !== 'ENOENT') console.error(`[netchat] không đọc được .env: ${err.message}`)
+}
 
 // --- Nhiều tài khoản thật trên một máy ---------------------------------------------
 // `npm run electron:dev -- --profile=1` đặt userData riêng (localStorage, cache...) và file log khung
@@ -42,9 +50,7 @@ function resolveCore() {
 
 /** Đường dẫn file log cho lõi, theo cách lõi nhìn thấy (đường dẫn WSL nếu lõi chạy trong WSL). */
 function resolveLogFile() {
-  const dir = app.getPath('userData')
-  fs.mkdirSync(dir, { recursive: true })
-  const file = path.join(dir, profile ? `audit-${profile}.log` : 'audit.log')
+  const file = path.join(__dirname, '..', profile ? `audit-${profile}.log` : 'audit.log') // trong client/
   return shouldUseWsl() ? toWslPath(file) : file
 }
 
@@ -71,6 +77,14 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
 }
 
+/** Ghi một việc của client; lõi chưa chạy thì in thẳng ra terminal. */
+function logActivity(text) {
+  if (text && !link.log(text)) console.log(text)
+}
+
+// Dòng khung TX/RX chỉ nằm trong file log, giống terminal của server.
+const FRAME_LINE = / conn=\d+ (TX|RX|DROP) seq=/
+
 function setupCoreLink() {
   const core = resolveCore()
   if (!fs.existsSync(core.corePath)) {
@@ -80,13 +94,23 @@ function setupCoreLink() {
     )
   }
   const logFile = resolveLogFile()
+  const shownPath = path.join(__dirname, '..', path.basename(logFile))
+  console.log(`[netchat] log chi tiết: ${shownPath}`)
   link = createCoreLink({
     command: core.command,
     args: core.args,
     logFile,
-    onEvent: (evt) => send('netchat:event', evt),
-    onStatus: (s) => send('netchat:status', s),
-    onAudit: (line) => send('netchat:audit', line),
+    onEvent: (evt) => {
+      logActivity(describeEvent(evt))
+      send('netchat:event', evt)
+    },
+    onStatus: (s) => {
+      logActivity(describeStatus(s))
+      send('netchat:status', s)
+    },
+    onAudit: (line) => {
+      if (!FRAME_LINE.test(line)) console.log(line)
+    },
     onLog: (line) => {
       // wsl.exe than phiền về biến PATH của Windows không dịch được; không phải lỗi của lõi.
       if (!line.includes('Failed to translate')) console.log('[netchat]', line)
@@ -97,7 +121,12 @@ function setupCoreLink() {
   ipcMain.handle('netchat:connect', (_e, opts) => link.connect({ ...serverAddress(), ...opts }))
   ipcMain.handle('netchat:disconnect', () => link.disconnect())
   ipcMain.handle('netchat:session', () => link.getSession())
-  ipcMain.handle('netchat:request', (_e, type, data) => link.request(type, data))
+  ipcMain.handle('netchat:request', async (_e, type, data) => {
+    const user = link.getSession()?.username // lấy trước: LOGOUT xóa phiên
+    const result = await link.request(type, data)
+    logActivity(describeRequest(type, data, result, user))
+    return result
+  })
   // Renderer đã đăng ký nghe event: phát bù các EVT_* tới sớm (nhất là EVT_OFFLINE_MSGS).
   ipcMain.on('netchat:listening', (_e, on) => link.setListening(on === true))
 }

@@ -1,7 +1,6 @@
 // Kiểu dữ liệu phía giao diện, bám schema.sql và protocol-v2.md.
 // UI dùng camelCase; protocol dùng snake_case (display_name...).
 
-import type activityEvents from '../lib/activityEvents.json'
 import type { ErrorCodeValue } from './protocol'
 
 export interface User {
@@ -118,21 +117,6 @@ export interface ConversationSummary {
   group?: true // nhóm chat
   memberCount?: number // chỉ có ở nhóm: số thành viên đã biết, kể cả mình
   isFriend?: boolean // chỉ có ở hội thoại 1-1
-}
-
-// Tên sự kiện lấy từ bảng duy nhất lib/activityEvents.json (khớp các dòng hoạt động của server, protocol-v2.md mục 9.6).
-export type ActivityEvent = keyof typeof activityEvents.events
-
-export type LogDetail = Record<string, string | number> // chỉ mã/id, không bao giờ có nội dung tin
-
-export interface ActivityLogEntry {
-  id: number
-  ts: number // epoch ms
-  connId?: number // conn_id do Server C cấp (lấy từ dòng HELLO của lõi), khớp conn=<n> trong server.log
-  username?: string
-  event: ActivityEvent
-  dir?: 'sent' | 'received' // sent = việc chính client này làm; received = nhận EVT_* từ server
-  detail?: LogDetail
 }
 
 // messages = chat 1-1 và nhóm chung một danh sách; discover = người đang online trong hệ thống.

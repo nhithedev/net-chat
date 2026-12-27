@@ -42,7 +42,7 @@ Mức: **P0** = bắt buộc; **mở rộng** = ngoài danh sách bắt buộc, 
 | 16 | Tin nhắn offline | `MSG_SEND`/`GROUP_MSG_SEND` + `EVT_OFFLINE_MSGS`, `OFFLINE_ACK` | P0 |
 | 17 | Giao diện đồ họa | toàn bộ message, qua `window.netchat` | P0 |
 | 18 | Mã hóa đường truyền | `HELLO` | P0 |
-| 19 | Log khung (client và server) | không có message riêng; `seq`/`ack` trong khung | P0 |
+| 19 | Log khung và log hoạt động (client và server) | không có message riêng; `seq`/`ack` trong khung | P0 |
 | 20 | Đổi mật khẩu, đổi tên hiển thị | `CHANGE_PASSWORD`, `UPDATE_PROFILE` | mở rộng |
 | 21 | Tìm người dùng để kết bạn (cả người offline) | `USER_SEARCH` | mở rộng |
 
@@ -56,9 +56,9 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 
 1. Giao diện gọi `request('REGISTER', {username, password, display_name})` khi kết nối ở trạng thái `CONNECTED`.
 2. Server kiểm tra: `username` 3–20 ký tự `a-z 0-9 _` (đổi sang chữ thường), `password` 6–64, `display_name` 1–30. Sai thì `ERR_BAD_REQUEST`.
-3. Sinh salt ngẫu nhiên, tính SHA-256(salt + password), `INSERT` vào bảng user trong một transaction ngắn.
+3. Sinh salt ngẫu nhiên, tính SHA-256(salt + password), `INSERT` vào bảng user (một câu lệnh).
 4. Trùng username thì `ERR_ALREADY_EXISTS` (6); thành công thì `REGISTER_RES ok`.
-5. Giao diện: form đăng ký, hiển thị lỗi theo `error.code`; đăng ký xong có thể tự đăng nhập.
+5. Giao diện: form đăng ký, hiển thị lỗi theo `error.code`; đăng ký xong quay về màn đăng nhập.
 
 ### 3.2 Đăng nhập và khôi phục phiên
 
@@ -129,6 +129,7 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 | Người dùng thoát hẳn | `LOGOUT` (3.3). |
 | Rớt mạng / tắt ứng dụng | Server thấy `recv` trả 0 hoặc lỗi, dọn fd, giữ phiên 60 giây (token chỉ còn dùng được 60 giây), báo `EVT_PEER_DISCONNECTED` cho người đang mở chat 1-1 với user này, `EVT_USER_OFFLINE` cho bạn bè. Log ghi dòng `CLOSE` với `tx_seq`, `rx_seq` để đối chiếu với bên kia (3.19). |
 | Im lặng quá 60 giây | Server gửi `EVT_KICKED` (`timeout`) rồi đóng. Lõi tránh bằng `PING` theo chu kỳ, server trả `PONG`. |
+| Server treo hoặc mạng đứt mà TCP chưa báo | **Chưa phát hiện được ở client** (không kiểm tra `PONG`, protocol-v2.md 4.5). Phía server vẫn đóng sau 60 giây im lặng. |
 
 Khi kết nối đóng, lõi báo `STATUS reconnecting` và thử `RESUME` trong 60 giây (không thử lại khi đã `closed` vì `client_closed`, `logout`, `kicked`, `token_invalid`); giao diện hiện trạng thái kết nối tương ứng.
 
@@ -180,12 +181,12 @@ Không có lệnh riêng: người gửi dùng `MSG_SEND` / `GROUP_MSG_SEND`, se
 
 React chạy trong Electron, nói chuyện với phía mạng chỉ qua `window.netchat` (xem protocol-v2.md, mục 10.4). Có hai chế độ: **trong Electron** (`live`: mọi thứ đi qua server thật) và **trên trình duyệt** (`npm run dev`: không có lõi mạng nên giao diện chạy nhánh giả lập; nhánh này theo cùng quy tắc của server và không bịa hoạt động của người khác).
 
-- **Lớp kết nối:** `request(type, data)` trả `Promise` theo `id`; `onEvent` nhận `EVT_*`; `onStatus` nhận `connecting | open | reconnecting | restored | closed`; `onAudit` nhận dòng log khung. `EVT_*` tới sớm (nhất là `EVT_OFFLINE_MSGS`) được main giữ lại tới khi giao diện sẵn sàng.
-- **Store (hook):** `useChatPrototype` giữ `friends`, `pending_in/out`, `groups`, `members`, `invites`, `conversations[key]` (khóa `dm:<username>` hoặc `group:<id>`); khi `live` ủy quyền cho `useServerChat` (bạn bè, online, chat 1-1, tin offline) và `useServerGroups` (nhóm). `useAccountPrototype` lo tài khoản; `useConnectionStatus` lo trạng thái kết nối; `useAuditStore` giữ 500 dòng log khung gần nhất.
+- **Lớp kết nối:** `request(type, data)` trả `Promise` theo `id`; `onEvent` nhận `EVT_*`; `onStatus` nhận `connecting | open | reconnecting | restored | closed`; `EVT_*` tới sớm (nhất là `EVT_OFFLINE_MSGS`) được main giữ lại tới khi giao diện sẵn sàng.
+- **Store (hook):** `useChatPrototype` giữ `friends`, `pending_in/out`, `groups`, `members`, `invites`, `conversations[key]` (khóa `dm:<username>` hoặc `group:<id>`); khi `live` ủy quyền cho `useServerChat` (bạn bè, online, chat 1-1, tin offline) và `useServerGroups` (nhóm). `useAccountPrototype` lo tài khoản; `useConnectionStatus` lo trạng thái kết nối.
 - **Màn hình đã nối server thật:** đăng ký/đăng nhập, khôi phục phiên sau F5 (`getSession`); thanh bên (bạn bè có chấm online, người online, lời mời kết bạn, nhóm, lời mời nhóm); chat 1-1 và chat nhóm (lịch sử khi mở, trạng thái "đã giao/chưa giao" của tin 1-1); tạo nhóm, mời (chỉ liệt kê bạn bè), chấp nhận/từ chối, đuổi, rời; tin offline (banner "Bạn có N tin nhắn mới khi offline", khử trùng theo `msg_id`, `OFFLINE_ACK`); đổi tên hiển thị và đổi mật khẩu; thanh trạng thái kết nối; toast cho `EVT_FRIEND_REQUEST`, `EVT_GROUP_INVITE`, `EVT_FRIEND_*`; màn hình riêng cho `EVT_KICKED` (`login_elsewhere`) và cho kết nối không khôi phục được; thông báo cho `EVT_GROUP_KICKED`.
 - **Không có** (đã gỡ ở cả hai chế độ) vì server không có chức năng tương ứng: bio và avatar, "online lần cuối", xóa tài khoản, chặn người dùng và danh sách chặn, hủy lời mời kết bạn đã gửi, menu thao tác tin, "đang gõ".
 - **Nhánh giả lập (trình duyệt)** theo `client/src/mocks/rules.ts`: `ERR_ALREADY_EXISTS` cả chiều ngược khi mời kết bạn, chỉ mời nhóm được bạn bè (`ERR_NOT_FRIENDS`), nhóm tối đa 100 người tính cả lời mời chờ, chỉ owner được đuổi, owner rời thì chuyển cho người vào sớm nhất, `delivered` chỉ `true` khi người nhận online, tin offline chia batch ≤ 100 tin. Người được mời nhóm (bạn bè) tự chấp nhận sau vài giây để thấy `EVT_GROUP_JOINED`.
-- **Panel log** (nút "Bật log hoạt động" ở trang tài khoản) có hai thẻ: **Hoạt động** (sự kiện nghiệp vụ suy ra từ lưu lượng thật theo bảng `lib/activityEvents.json`, khớp các dòng hoạt động của server, protocol-v2.md mục 9.6; chỉ việc của chính client này, `connId` đúng `conn=<n>` của server, không có nội dung tin; nút tải xuống xuất JSON cho `tools/audit/activity_check.py`) và **Mạng** (log khung của lõi, 3.19: `TX`/`RX seq=… ack=… len=… type=…`, `GAP`, `DUP`, `DROP`, `CLOSE`; dòng kết thúc `!!` tô đậm). Ngoài Electron thẻ "Mạng" trống và thẻ "Hoạt động" chỉ có việc của tab này.
+- **Log hoạt động** không hiển thị trên giao diện: in ra terminal chạy Electron, chi tiết từng khung nằm trong file `audit-<profile>.log` (protocol-v2.md mục 9.6).
 - **Lỗi:** ánh xạ `error.code` sang thông báo tiếng Việt (`lib/errors.ts`, có ngữ cảnh riêng cho nhóm), không dựa vào `error.message`.
 - **Bảo mật renderer:** không có quyền ra mạng (CSP `connect-src 'none'` ở bản build; bản dev không áp CSP để Vite HMR chạy).
 
@@ -207,7 +208,8 @@ Mục đích: **biết khung nào đã gửi mà bên kia không nhận**, bằn
 4. Khi kết nối đóng, mỗi bên ghi `CLOSE tx_seq=… rx_seq=…` (và số byte chưa gửi).
 5. `conn` trong mỗi dòng luôn là `conn_id` của server (client lấy từ `HELLO_RES`), nên hai file ghép được theo `(conn, seq)`. Dòng bất thường kết thúc bằng `!!`.
 6. `tools/audit/merge.py server.log client.log` in `LOST S->C conn=… seq=… type=…` cho mỗi khung server gửi mà client không nhận (và ngược lại), kể cả khung ở cuối luồng.
-7. Log ghi ra file; log không bao giờ chứa nội dung tin nhắn. Server dùng `NETCHAT_LOG` (mặc định `server.log`); lõi client ghi `audit.log` hoặc `audit-<profile>.log` trong thư mục `userData` của Electron (`%APPDATA%\netchat-<profile>\`). Lõi dùng chung `common/framelog.c` với server, và đẩy cùng các dòng đó lên thẻ "Mạng" của giao diện (3.17).
+7. Log ghi ra file; log không bao giờ chứa nội dung tin nhắn. Server dùng `NETCHAT_LOG` (mặc định `server.log`); lõi client ghi `client/audit.log` hoặc `client/audit-<profile>.log`. Lõi dùng chung `common/framelog.c` với server, và in ra terminal mọi dòng trừ từng khung.
+8. Ngoài dòng khung, server và client ghi một dòng cho mỗi việc (kể cả việc thất bại); danh sách dòng để kiểm chứng từng chức năng: protocol-v2.md mục 9.6.
 
 Định dạng dòng và ví dụ nằm ở protocol-v2.md, mục 9.
 
@@ -226,7 +228,7 @@ Mục đích: **biết khung nào đã gửi mà bên kia không nhận**, bằn
 | NF-2 | Xử lý đúng TCP là luồng byte ở **cả hai đầu C**: nhiều khung trong một `recv`, một khung chia nhiều `recv`, header bị cắt, `send` gửi thiếu. |
 | NF-3 | Tuân thủ các giới hạn ở protocol-v2.md, mục 7 (payload, tốc độ gửi, hàng đợi gửi...); vượt hàng đợi thì đóng kết nối. Hệ thống chỉ chuyển văn bản: không gửi tệp/ảnh, nên mọi message vừa một khung 64 KB. |
 | NF-4 | Dọn tài nguyên đúng khi `recv` trả 0 hoặc lỗi: không rò fd/bộ nhớ; bạn bè và người đang chat được báo. |
-| NF-5 | Ghi DB bằng transaction ngắn; lỗi DB trả `ERR_INTERNAL`, không làm sập server. |
+| NF-5 | Việc cần nhiều câu lệnh có thứ tự (rời/xóa nhóm) chạy trong transaction; lỗi DB trả `ERR_INTERNAL`, không làm sập server. |
 | NF-6 | Phía mạng của client do code C quản lý; renderer không có quyền ra mạng. |
 | NF-7 | Mọi dữ liệu trên dây đi qua lớp mã hóa đã thương lượng; mật khẩu không bao giờ được lưu thô. |
 | NF-8 | Log khung chỉ là một dòng ghi file cho mỗi khung, không làm chậm đường dữ liệu đáng kể. |
@@ -242,7 +244,7 @@ Thiết kế bảng cụ thể nằm ở [schema.sql](schema.sql). Các thực t
 - **Tin nhắn:** người gửi, đích (user hoặc nhóm), nội dung, thời gian, `msg_id` tăng dần.
 - **Trạng thái giao:** tin nào đã giao cho người nhận nào.
 
-Nhật ký của hệ thống là log khung: **file** ở mỗi bên (`NETCHAT_LOG`, mặc định `server.log` ở server), không nằm trong DB. Bảng `activity_logs` trong schema.sql hiện không dùng.
+Nhật ký (log khung và log hoạt động) nằm trong **file** ở mỗi bên (`NETCHAT_LOG`, mặc định `server.log` ở server; `audit-<profile>.log` ở client), không nằm trong DB.
 
 ## 6. Phụ thuộc giữa các chức năng
 
@@ -266,17 +268,16 @@ Thứ tự xây dựng: khung + `PING` → mã hóa + `HELLO` → log khung → 
 | `HELLO` rồi gửi khung chưa mã hóa | Server không parse được, trả `ERR_BAD_REQUEST`; kết nối không lệch pha. |
 | Quan sát bằng `tcpdump` | Payload không đọc được thành chữ; header (`length`, `seq`, `ack`) đọc được. |
 | Xóa tay một dòng `RX` trong log client (`audit-<profile>.log`) rồi chạy `merge.py` | In đúng `LOST S->C conn=… seq=… type=…` của khung đó. |
-| Hai cửa sổ `--profile=1` và `--profile=2`: đăng ký, kết bạn, nhắn, tạo nhóm, mời, nhắn nhóm | Mỗi bên thấy đúng tin/sự kiện; thẻ "Mạng" của mỗi cửa sổ có `TX`/`RX` tương ứng; `merge.py server.log audit-1.log` báo "không có khung nào mất". |
+| Hai cửa sổ `--profile=1` và `--profile=2`: đăng ký, kết bạn, nhắn, tạo nhóm, mời, nhắn nhóm | Mỗi bên thấy đúng tin/sự kiện; file `audit-<profile>.log` của mỗi cửa sổ có `TX`/`RX` tương ứng; `merge.py server.log audit-1.log` báo "không có khung nào mất". |
 | Dừng server vài giây rồi bật lại khi đang chat | Banner "Đang khôi phục phiên..." rồi biến mất; danh sách và lịch sử tự làm mới; log có `CLOSE` rồi kết nối mới với `RESUME`. |
-| Rút mạng khi đang gửi | Hai bên ghi `CLOSE` với `tx_seq`/`rx_seq`; `merge.py` liệt kê khung không tới; sau đó `RESUME` thành công. |
+| Rút mạng khi đang gửi | Server đóng kết nối sau 60 giây im lặng và ghi `CLOSE`. Client chỉ ghi `CLOSE` khi TCP báo lỗi hoặc đóng (có thể rất lâu, xem 3.10); khi đó `merge.py` liệt kê khung không tới. |
 | Đăng nhập cùng tài khoản từ hai cửa sổ | Cửa sổ cũ nhận `EVT_KICKED`. |
 | Tắt ứng dụng khi đang chat 1-1 | Bên kia nhận `EVT_PEER_DISCONNECTED` (cả khi chưa kết bạn), bạn bè nhận `EVT_USER_OFFLINE`. |
-| Reload renderer trong 60 giây | Không đứt TCP; giao diện lấy lại phiên từ main. |
+| Tải lại giao diện (F5) | Không đứt TCP; giao diện lấy lại phiên từ main. |
 | Nhắn cho bạn offline, bạn đó đăng nhập | Nhận `EVT_OFFLINE_MSGS`, sau `OFFLINE_ACK` không nhận lại. |
 | Rớt mạng trước khi `OFFLINE_ACK` | Lần đăng nhập sau nhận lại tin. |
 | Nhắn cho người chưa kết bạn | Gửi được; giao diện hiện badge "Chưa kết bạn". |
-| `cd client && npm run test:contract && npm run check:activity` | Nhánh giả lập khớp bảng lỗi của protocol (`rules.test.ts`), ánh xạ lưu lượng → sự kiện khớp bảng (`activity.test.ts`), và bảng sự kiện khớp mọi dòng `net_log` của server (`activity_check.py --static`). |
-| Hai cửa sổ `--profile=1/2`, xuất log ở thẻ "Hoạt động" rồi `python3 tools/audit/activity_check.py server.log activity.json` | Không thiếu/thừa: mỗi dòng hoạt động của server về tài khoản ở cửa sổ đã xuất log có đúng một mục cùng `conn`, `msg_id`. |
+| `cd client && npm run test:contract` | Nhánh giả lập khớp bảng lỗi của protocol (`rules.test.ts`). |
 | Không phải owner gọi `GROUP_KICK` | `ERR_PERMISSION`. |
 | Gửi > 20 message/giây | `ERR_RATE_LIMIT`. |
 | Client không đọc, hàng đợi vượt 1 MB | Log ghi `QUEUE_FULL`, `CLOSE ... unsent_bytes`; server đóng kết nối đó, các kết nối khác không bị ảnh hưởng. |

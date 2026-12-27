@@ -2,10 +2,7 @@ import { useEffect, useState } from 'react'
 import SessionRestoring from './components/auth/SessionRestoring'
 import DisconnectedScreen from './components/feedback/DisconnectedScreen'
 import KickedScreen from './components/feedback/KickedScreen'
-import ActivityLogPanel from './components/layout/ActivityLogPanel'
-import { ActivityLogContext } from './hooks/ActivityLogContext'
-import useActivityLogStore from './hooks/useActivityLogStore'
-import { request, simulate } from './lib/netchat'
+import { request } from './lib/netchat'
 import AuthPage from './pages/AuthPage'
 import ChatPage from './pages/ChatPage'
 import UserLayout from './pages/UserLayout'
@@ -22,7 +19,6 @@ export default function App() {
   const [screen, setScreen] = useState<'chat' | 'account'>('chat')
   const [fatalState, setFatalState] = useState<FatalState | null>(null)
   const [restoring, setRestoring] = useState(() => window.netchat !== undefined)
-  const activity = useActivityLogStore(currentUser?.username)
 
   // F5: kết nối TCP vẫn nằm ở lõi, chỉ cần hỏi main xem đang đăng nhập ai.
   useEffect(() => {
@@ -39,13 +35,11 @@ export default function App() {
   function logout() {
     const api = window.netchat
     if (api) void request('LOGOUT').then(() => api.disconnect())
-    else simulate('LOGOUT') // trình duyệt: báo cho log hoạt động như một LOGOUT_RES
     setCurrentUser(null)
     setScreen('chat')
     setFatalState(null)
   }
 
-  // Log hoạt động tự suy ra bị đá/mất kết nối từ EVT_KICKED và STATUS (useActivityLogStore).
   function fail(kind: FatalState['kind'], reason: KickReason) {
     setFatalState({ kind, reason })
   }
@@ -92,10 +86,5 @@ export default function App() {
     )
   }
 
-  return (
-    <ActivityLogContext.Provider value={activity}>
-      {renderPage()}
-      <ActivityLogPanel />
-    </ActivityLogContext.Provider>
-  )
+  return renderPage()
 }

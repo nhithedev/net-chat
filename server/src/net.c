@@ -258,8 +258,10 @@ int net_send(net_conn_t *c, const char *payload, uint32_t len)
 {
     if (!c)
         return -1;
-    if (!payload || len == 0 || len > NET_MAX_PAYLOAD)
+    if (!payload || len == 0 || len > NET_MAX_PAYLOAD) {
+        net_log(c, "không gửi được message len=%u (giới hạn %u) !!", len, (unsigned)NET_MAX_PAYLOAD);
         return -1;
+    }
     if (c->dead || c->closing) {         /* khung bị bỏ trước khi có seq: ghi lại */
         framelog_frame(c->id, "DROP", 0, 0, payload, len);
         return -1;
@@ -509,9 +511,16 @@ static void check_timeouts(net_server_t *s)
             continue;
         int authed = s->cb.is_authed ? s->cb.is_authed(c, s->cb.userdata) : 0;
         if (!authed && now - c->connected_at >= NET_AUTH_TIMEOUT_S * 1000LL)
-            kick_timeout(c, "quá hạn chờ đăng nhập");
-        else if (now - c->last_recv >= NET_IDLE_TIMEOUT_S * 1000LL)
-            kick_timeout(c, "không nhận được dữ liệu quá hạn");
+        {
+            char why[96];
+            snprintf(why, sizeof why, "quá hạn chờ đăng nhập (%d giây)", NET_AUTH_TIMEOUT_S);
+            kick_timeout(c, why);
+        } else if (now - c->last_recv >= NET_IDLE_TIMEOUT_S * 1000LL) {
+            char why[96];
+            snprintf(why, sizeof why, "không nhận được dữ liệu quá hạn (%lld giây)",
+                     (long long)((now - c->last_recv) / 1000));
+            kick_timeout(c, why);
+        }
     }
 }
 

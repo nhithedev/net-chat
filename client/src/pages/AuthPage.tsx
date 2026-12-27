@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import LoginForm from '../components/auth/LoginForm'
 import RegisterForm, { type RegisterErrors } from '../components/auth/RegisterForm'
-import { call, hasServer, simulate } from '../lib/netchat'
+import { call, hasServer } from '../lib/netchat'
 import type { Account } from '../types/domain'
 import { ErrorCode, Limits } from '../types/protocol'
 import './AuthPage.css'
@@ -24,7 +24,7 @@ const field = (data: FormData, name: string) => String(data.get(name) ?? '')
 const SERVER_DOWN = 'Không kết nối được máy chủ. Hãy kiểm tra server đang chạy.'
 
 // Trong Electron: REGISTER / LOGIN gửi tới server thật qua lõi mạng C.
-// Ngoài Electron (npm run dev trên trình duyệt): xác thực giả lập cục bộ theo cùng mã lỗi, báo lại bằng simulate().
+// Ngoài Electron (npm run dev trên trình duyệt): xác thực giả lập cục bộ theo cùng mã lỗi.
 export default function AuthPage({ registeredAccount, onRegistered, onAuthenticated }: AuthPageProps) {
   const [screen, setScreen] = useState<'login' | 'register'>('login')
   const [loginError, setLoginError] = useState('')
@@ -90,11 +90,9 @@ export default function AuthPage({ registeredAccount, onRegistered, onAuthentica
 
     if (!live) {
       if (account.username === demoAccount.username || account.username === registeredAccount?.username) {
-        simulate('REGISTER', { username: account.username }, { ok: false, error: { code: ErrorCode.AlreadyExists } })
         setRegisterErrors({ username: 'Tên đăng nhập đã tồn tại.' })
         return
       }
-      simulate('REGISTER', { username: account.username })
     }
 
     onRegistered(account)
@@ -129,18 +127,15 @@ export default function AuthPage({ registeredAccount, onRegistered, onAuthentica
     const account = [registeredAccount, demoAccount].find((item) => item?.username === username)
 
     if (!account) {
-      simulate('LOGIN', { username }, { ok: false, error: { code: ErrorCode.UserNotFound } })
       setLoginError('Không tìm thấy tài khoản này.')
       return
     }
     if (account.password !== password) {
-      simulate('LOGIN', { username }, { ok: false, error: { code: ErrorCode.WrongPassword } })
       setLoginError('Mật khẩu chưa chính xác.')
       return
     }
 
     setLoginError('')
-    simulate('LOGIN', { username }, { ok: true, data: { username: account.username, display_name: account.displayName } })
     onAuthenticated(account)
   }
 

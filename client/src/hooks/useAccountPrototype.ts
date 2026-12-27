@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { describeError } from '../lib/errors'
-import { call, hasServer, simulate } from '../lib/netchat'
+import { call, hasServer } from '../lib/netchat'
 import { demoFriends } from '../mocks/chat'
 import { ErrorCode, Limits } from '../types/protocol'
 import type { Account, ActionResult, Friend, PasswordChangeResult } from '../types/domain'
@@ -14,8 +14,7 @@ type Options = {
 type PasswordForm = { currentPassword: string; newPassword: string; confirmPassword: string }
 
 // Tài khoản: đổi tên (UPDATE_PROFILE), đổi mật khẩu (CHANGE_PASSWORD), danh sách bạn bè (FRIEND_LIST).
-// Trong Electron đi qua server thật; trên trình duyệt chạy cùng quy tắc cục bộ và báo lại bằng simulate()
-// để log hoạt động dùng đúng một bảng ánh xạ.
+// Trong Electron đi qua server thật; trên trình duyệt chạy cùng quy tắc cục bộ.
 export default function useAccountPrototype(initialUser: Account, { onLogout, onProfileChange }: Options = {}) {
   const live = hasServer()
   const [profile, setProfile] = useState<Account>(initialUser)
@@ -44,7 +43,6 @@ export default function useAccountPrototype(initialUser: Account, { onLogout, on
       onProfileChange?.(next)
     } else {
       const next = { ...profile, displayName }
-      simulate('UPDATE_PROFILE', { display_name: displayName })
       setProfile(next)
       onProfileChange?.(next)
     }
@@ -67,10 +65,8 @@ export default function useAccountPrototype(initialUser: Account, { onLogout, on
       return { ok: false, code: 'failed', error: describeError(res.error) }
     }
     if (currentPassword !== profile.password) {
-      simulate('CHANGE_PASSWORD', {}, { ok: false, error: { code: ErrorCode.WrongPassword } })
       return { ok: false, code: 'wrong_password' }
     }
-    simulate('CHANGE_PASSWORD', {})
     setProfile((current) => ({ ...current, password: newPassword }))
     addToast('Đã đổi mật khẩu.')
     return { ok: true }
