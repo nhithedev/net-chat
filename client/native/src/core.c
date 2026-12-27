@@ -586,6 +586,29 @@ static void send_ping(void)
     pthread_mutex_unlock(&g.mu);
 }
 
+/* Client tự đóng (tắt app, lệnh close) khi còn phiên: gửi LOGOUT để server không giữ phiên.
+ * Rớt mạng không đi qua đây nên vẫn RESUME được. Chờ tối đa 1 giây cho LOGOUT_RES. */
+static void logout_before_close(void)
+{
+    pthread_mutex_lock(&g.mu);
+    int wait = g.state == ST_OPEN && g.token[0] != '\0';
+    if (wait) {
+        char msg[64];
+        int n = snprintf(msg, sizeof msg, "{\"type\":\"LOGOUT\",\"id\":\"k-%u\"}",
+                         __atomic_add_fetch(&g.kseq, 1, __ATOMIC_RELAXED));
+        conn_log(&g.conn, "client tự đóng kết nối: gửi LOGOUT");
+        g.want_close = 1;                    /* server đóng ngay sau LOGOUT_RES: vẫn là client_closed */
+        wait = conn_send(&g.conn, msg, (uint32_t)n) == 0;
+    }
+    pthread_mutex_unlock(&g.mu);
+    for (int i = 0; wait && i < 100; i++) {
+        usleep(10 * 1000);
+        pthread_mutex_lock(&g.mu);
+        wait = g.token[0] != '\0' && g.state == ST_OPEN;     /* LOGOUT_RES ok thì token bị xóa */
+        pthread_mutex_unlock(&g.mu);
+    }
+}
+
 static void handle_ctrl(const char *body)
 {
     cJSON *j = cJSON_Parse(body);
@@ -632,6 +655,7 @@ static void handle_ctrl(const char *body)
         if (cJSON_IsString(text))
             conn_log(&g.conn, "%s", text->valuestring);   /* dòng hoạt động do main soạn */
     } else if (strcmp(cmd->valuestring, "close") == 0) {
+        logout_before_close();
         pthread_mutex_lock(&g.mu);
         g.token[0] = '\0';                              /* đóng chủ động thì không nối lại */
         if (g.state != ST_CLOSED) {
@@ -661,6 +685,8 @@ static int next_timeout(void)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);                           /* stdout/socket đóng thì xử lý bằng mã lỗi */
+    signal(SIGINT, SIG_IGN);                            /* Ctrl+C / đóng terminal: thoát khi stdin đóng, */
+    signal(SIGHUP, SIG_IGN);                            /* để còn kịp gửi LOGOUT */
     srand((unsigned)(time(NULL) ^ (unsigned)getpid()));
 
     pthread_condattr_t ca;
@@ -699,6 +725,7 @@ int main(void)
         send_ping();
     }
 
+    logout_before_close();
     pthread_mutex_lock(&g.mu);
     g.quit = 1;
     conn_shutdown(&g.conn);

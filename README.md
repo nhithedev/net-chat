@@ -129,7 +129,7 @@ NETCHAT_SERVER=192.168.1.25:9000
 **Vẫn cửa sổ đó:** kiểm tra đường mạng rồi mở giao diện
 
 ```powershell
-Test-NetConnection 192.168.1.25 -Port 9000    # phải ra TcpTestSucceeded : True
+Test-NetConnection 172.20.10.2 -Port 9000    # phải ra TcpTestSucceeded : True
 npm install
 npm run build
 npx electron . --profile=1
@@ -199,7 +199,16 @@ docker exec netchat-db psql -U chat -d chat -c "SELECT username, left(password_h
 
 ### Đối chiếu khung hai phía
 
-Trong Ubuntu trên máy có repo, sau một lượt thử (đã `rm server.log` trước khi bật server). Client ở máy khác thì chép file `client/audit-<profile>.log` của máy đó sang trước.
+Chạy trong Ubuntu trên máy có repo. Client ở máy khác thì chép file `client/audit-<profile>.log` của máy đó sang trước.
+
+**1. Dọn log cũ** (tắt app và server trước, vì log được ghi nối tiếp còn số `conn` đếm lại từ 1):
+
+```bash
+cd /mnt/c/github/net-chat
+rm -f server/server.log client/audit-*.log
+```
+
+**2. Chạy lại server và app, thao tác thử, rồi đối chiếu:**
 
 ```bash
 cd /mnt/c/github/net-chat

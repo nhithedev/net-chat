@@ -126,8 +126,8 @@ Quy ước: **C→S** là request, **S→C** là response hoặc event. Mọi re
 | Tình huống | Cách thực hiện |
 |---|---|
 | Dừng một cuộc trò chuyện 1-1 (nút "Đóng cuộc trò chuyện" trong giao diện) | C→S `CHAT_CLOSE` (`with`). Nếu bên kia đang mở chat với mình thì nhận `EVT_CHAT_CLOSED`, và cuộc trò chuyện coi như dừng ở cả hai phía: gọi `CHAT_CLOSE` lần nữa không báo lại, và sau đó một bên rớt mạng thì bên kia không nhận `EVT_PEER_DISCONNECTED`. Kết nối TCP vẫn mở. |
-| Người dùng thoát hẳn | `LOGOUT` (3.3). |
-| Rớt mạng / tắt ứng dụng | Server thấy `recv` trả 0 hoặc lỗi, dọn fd, giữ phiên 60 giây (token chỉ còn dùng được 60 giây), báo `EVT_PEER_DISCONNECTED` cho người đang mở chat 1-1 với user này, `EVT_USER_OFFLINE` cho bạn bè. Log ghi dòng `CLOSE` với `tx_seq`, `rx_seq` để đối chiếu với bên kia (3.19). |
+| Người dùng thoát hẳn (đăng xuất, tắt ứng dụng) | `LOGOUT` (3.3). Khi tắt ứng dụng, lõi tự gửi `LOGOUT` trước khi đóng socket nên server không giữ phiên. |
+| Rớt mạng / ứng dụng bị hủy đột ngột | Server thấy `recv` trả 0 hoặc lỗi, dọn fd, giữ phiên 60 giây (token chỉ còn dùng được 60 giây), báo `EVT_PEER_DISCONNECTED` cho người đang mở chat 1-1 với user này, `EVT_USER_OFFLINE` cho bạn bè. Log ghi dòng `CLOSE` với `tx_seq`, `rx_seq` để đối chiếu với bên kia (3.19). |
 | Im lặng quá 60 giây | Server gửi `EVT_KICKED` (`timeout`) rồi đóng. Lõi tránh bằng `PING` theo chu kỳ, server trả `PONG`. |
 | Server treo hoặc mạng đứt mà TCP chưa báo | **Chưa phát hiện được ở client** (không kiểm tra `PONG`, protocol-v2.md 4.5). Phía server vẫn đóng sau 60 giây im lặng. |
 

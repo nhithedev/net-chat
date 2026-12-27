@@ -142,6 +142,7 @@ S→C {"type":"HELLO_RES","id":"k-1","ok":true,"data":{"proto":1,"enc":"caesar",
 - `LOGIN` thành công trả về `token` (chuỗi ngẫu nhiên 32 byte hex), gắn với `username`.
 - Khi mất kết nối đột ngột, phiên được **giữ 60 giây**. Trong thời gian đó client mở kết nối mới, gửi `HELLO` rồi `RESUME` với `token` để vào lại mà không cần mật khẩu.
 - `LOGOUT` hoặc hết 60 giây thì token bị hủy.
+- Client **tự đóng** khi đang đăng nhập (tắt app, đóng cửa sổ, `Ctrl+C` ở terminal, lệnh `close`): lõi gửi `LOGOUT` trước khi đóng socket (chờ `LOGOUT_RES` tối đa 1 giây) nên phiên không bị giữ. Chỉ kết nối mất mà không có `LOGOUT` (rớt mạng, tiến trình bị hủy đột ngột, server đóng vì im lặng) mới giữ phiên.
 - Cài đặt: token có hạn **1 ngày** khi kết nối còn mở (mỗi `RESUME` thành công gia hạn lại 1 ngày); khi kết nối đóng, hạn bị rút còn 60 giây. Kết nối mở liên tục quá 1 ngày rồi rớt thì token đã hết hạn nên `RESUME` thất bại.
 - Trạng thái online/offline của user tính theo **kết nối đang mở**, không tính theo thời gian giữ phiên.
 - Mỗi kết nối TCP mới có không gian `seq`/`ack` riêng, bắt đầu lại từ 1.
@@ -489,7 +490,7 @@ Ngoài dòng khung (mục 9.3), mỗi việc được ghi một dòng. Không ba
 | Đăng ký | `REGISTER` | `đăng ký user=` | `đăng ký user=` |
 | Đăng nhập | `LOGIN` | `đăng nhập user=`; đăng nhập nơi thứ hai thêm `bị đá: user=` | `đăng nhập user=`; phía bị đá: `bị đá:` |
 | Khôi phục phiên | `RESUME` | `RESUME user=` | `RESUME thành công` / `RESUME bị từ chối` / `RESUME thất bại` (lõi) |
-| Đăng xuất | `LOGOUT` | `đăng xuất user=`, rồi `ngắt kết nối user=... (đã đăng xuất)` | `đăng xuất` |
+| Đăng xuất, tắt app | `LOGOUT` | `đăng xuất user=`, rồi `ngắt kết nối user=... (đã đăng xuất)` | `đăng xuất`; tắt app: `client tự đóng kết nối: gửi LOGOUT` (lõi) |
 | Đổi mật khẩu / tên | `CHANGE_PASSWORD`, `UPDATE_PROFILE` | `đổi mật khẩu user=`, `đổi tên hiển thị user=` | `đổi mật khẩu`, `đổi tên hiển thị` |
 | Người đang online | `ONLINE_LIST` | `xem người đang online user=` (chỉ khi danh sách đổi) | `người đang online:` (chỉ khi danh sách đổi) |
 | Tìm người dùng | `USER_SEARCH` | `tìm người dùng user=` | `tìm người dùng` |
