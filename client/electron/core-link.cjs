@@ -34,7 +34,6 @@ const CLOSED_MESSAGES = {
   core_missing: 'Không chạy được lõi mạng (thiếu wsl.exe hoặc chưa build netchat-core: make -C client/native)',
   core_exit: 'Lõi mạng thoát ngay khi khởi động (chưa build netchat-core trong WSL?)',
   connect_failed: 'Không kết nối được máy chủ (đã chạy server chưa?)',
-  hello_failed: 'Máy chủ không trả lời HELLO',
 }
 
 function createCoreLink({ command, args = [], logFile, onEvent, onStatus, onAudit, onLog }) {
@@ -232,7 +231,14 @@ function createCoreLink({ command, args = [], logFile, onEvent, onStatus, onAudi
     }
   }
 
-  return { connect, disconnect, request, stop, setListening, getState: () => state, getSession: () => session }
+  /** Ghi một dòng hoạt động vào log của lõi; dòng quay về qua onAudit. false = lõi không chạy. */
+  function log(text) {
+    if (!core) return false
+    writeFrame(K_CTRL, { cmd: 'log', text })
+    return true
+  }
+
+  return { connect, disconnect, request, stop, log, setListening, getState: () => state, getSession: () => session }
 }
 
 module.exports = { createCoreLink }

@@ -21,7 +21,7 @@ void framelog_close(void);
 
 /*
  * Đăng ký hàm nhận thêm một bản của mỗi dòng log (dạng "<thời gian> conn=... ...", không có
- * '\n'), dù đã mở file hay chưa. Lõi client dùng để đưa dòng log lên thẻ "Mạng". Server không
+ * '\n'), dù đã mở file hay chưa. Lõi client dùng để gửi dòng log về Electron main. Server không
  * đăng ký nên hành vi không đổi. fn có thể bị gọi từ nhiều thread. NULL = bỏ.
  */
 void framelog_set_sink(void (*fn)(const char *line));

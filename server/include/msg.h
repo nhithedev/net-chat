@@ -159,6 +159,8 @@ void jb_put_bool(json_builder_t *o, const char *key, bool v);
 void jb_put_arr (json_builder_t *o, const char *key, json_builder_t *child);  /* mảng hoặc object con */
 void jb_add_obj (json_builder_t *arr, json_builder_t *child);
 void jb_add_str (json_builder_t *arr, const char *v);
+/* Số phần tử của mảng; key != NULL thì chỉ đếm phần tử có trường đó bằng true. */
+int  jb_count(const json_builder_t *arr, const char *key);
 void jb_free(json_builder_t *j);                    /* chỉ khi chưa gắn vào cha */
 
 /*
@@ -221,6 +223,12 @@ void msg_register_handler(msg_type_t t, msg_handler_t h);
  */
 typedef int (*msg_auth_fn)(net_conn_t *c);
 void msg_set_auth_fn(msg_auth_fn f);
+
+/* Tên đăng nhập của kết nối (NULL nếu chưa đăng nhập), chỉ dùng cho dòng log. */
+typedef const char *(*msg_who_fn)(net_conn_t *c);
+/* failed() = true: dữ liệu vừa đọc không tin được, mọi response thành ERR_INTERNAL.
+ * reset() được gọi trước mỗi request. */
+void msg_set_hooks(msg_who_fn who, bool (*failed)(void), void (*reset)(void));
 
 /*
  * Điểm vào duy nhất từ net: dán thẳng vào net_callbacks_t.on_payload.

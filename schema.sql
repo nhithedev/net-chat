@@ -1,8 +1,6 @@
 -- Schema PostgreSQL cho ứng dụng chat. Xem chuc-nang.md và protocol-v2.md.
 -- Thời gian dùng timestamptz; server đổi sang Unix epoch mili-giây khi gửi ra `ts`.
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
 -- ---------------------------------------------------------------- tài khoản
 
 CREATE TABLE users (
@@ -99,8 +97,6 @@ CREATE TABLE messages (
     reply_to_id     bigint      REFERENCES messages(id) ON DELETE SET NULL
 );
 CREATE INDEX messages_conv_idx ON messages (conversation_id, id DESC);
--- mở rộng: tìm kiếm tin
-CREATE INDEX messages_text_trgm_idx ON messages USING gin (text gin_trgm_ops);
 
 -- trạng thái giao theo từng người nhận; delivered_at NULL = tin offline chưa giao
 CREATE TABLE message_receipts (
@@ -111,37 +107,3 @@ CREATE TABLE message_receipts (
 );
 CREATE INDEX message_receipts_pending_idx
     ON message_receipts (user_id, message_id) WHERE delivered_at IS NULL;
-
--- mở rộng: biểu cảm (emoji reaction)
-CREATE TABLE message_reactions (
-    message_id bigint      NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    user_id    bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    emoji      text        NOT NULL CHECK (char_length(emoji) BETWEEN 1 AND 16),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (message_id, user_id, emoji)
-);
-
--- mở rộng: tệp/ảnh đính kèm (lưu metadata, nội dung ở đĩa hoặc object storage)
-CREATE TABLE attachments (
-    id         bigserial   PRIMARY KEY,
-    message_id bigint      NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    file_name  text        NOT NULL,
-    mime_type  text        NOT NULL,
-    size_bytes bigint      NOT NULL CHECK (size_bytes >= 0),
-    storage_path text      NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX attachments_message_idx ON attachments (message_id);
-
--- ------------------------------------------------------------------- log
-
-CREATE TABLE activity_logs (
-    id      bigserial   PRIMARY KEY,
-    ts      timestamptz NOT NULL DEFAULT now(),
-    conn_id bigint,                                     -- do Server C cấp
-    user_id bigint      REFERENCES users(id) ON DELETE SET NULL,
-    event   text        NOT NULL,                       -- connect, login_ok, login_fail, disconnect, ...
-    detail  jsonb                                       -- không ghi nội dung tin
-);
-CREATE INDEX activity_logs_ts_idx   ON activity_logs (ts DESC);
-CREATE INDEX activity_logs_user_idx ON activity_logs (user_id, ts DESC);

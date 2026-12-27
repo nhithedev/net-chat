@@ -15,7 +15,7 @@
  * và giữ g.mu suốt lúc gửi, nên RX không thể đóng fd giữa chừng.
  *
  * Trạng thái báo lên main (PK_STATUS): connecting | open | reconnecting | restored | closed
- * (kèm reason khi closed: client_closed, connect_failed, hello_failed, connection_lost,
+ * (kèm reason khi closed: client_closed, connect_failed, connection_lost,
  * token_invalid, resume_timeout, kicked, logout).
  */
 #include <errno.h>
@@ -60,6 +60,7 @@ static struct {
     int             logging_out;       /* vừa nhận LOGOUT_RES ok: server sắp đóng, đừng nối lại */
     int             req_ping_ms;       /* chu kỳ PING đề nghị trong HELLO */
     int             ping_ms;           /* chu kỳ server chọn */
+    int64_t         ping_sent;         /* lúc gửi PING gần nhất, để log độ trễ PONG */
     int64_t         last_tx;           /* lần gửi khung gần nhất (đồng hồ monotonic, ms) */
     unsigned        kseq;              /* id k-N của message do lõi tự gửi, tính theo từng kết nối */
 } g = {
@@ -341,6 +342,10 @@ static end_t rx_loop(void)
         int r;
         while ((r = conn_next(c, &p, &len)) == 1) {
             pipe_send(PK_RECV, p, len);
+            if (starts_with(p, len, "{\"type\":\"PONG\""))
+                conn_log(c, "nhận PONG sau %lld ms", (long long)(now_ms() - g.ping_sent));
+            else if (starts_with(p, len, "{\"type\":\"EVT_KICKED\"") && strstr(p, "timeout"))
+                conn_log(c, "server đóng kết nối do im lặng quá hạn");
             if (inspect(p, len) == END_KICKED) {
                 conn_log(c, "bị đá: đăng nhập ở nơi khác, không nối lại");
                 return END_KICKED;
@@ -354,6 +359,8 @@ static end_t rx_loop(void)
         if (n <= 0) {
             if (n < 0)
                 conn_log(c, "recv lỗi: %s !!", strerror(errno));
+            else
+                conn_log(c, "kết nối TCP đã đóng");
             break;
         }
     }
@@ -403,7 +410,10 @@ static const char *reconnect(const char *host, int port, int *aborted)
             return NULL;
         }
         if (now_ms() - t0 > RESUME_WINDOW_MS)
+        {
+            conn_log(NULL, "bỏ cuộc: quá %d giây không khôi phục được phiên", RESUME_WINDOW_MS / 1000);
             return "resume_timeout";
+        }
 
         char token[sizeof g.token];
         pthread_mutex_lock(&g.mu);
@@ -412,6 +422,7 @@ static const char *reconnect(const char *host, int port, int *aborted)
         if (!token[0])
             return "connection_lost";            /* token bị xóa trong lúc chờ */
 
+        conn_log(NULL, "nối lại lần %d (đã mất %lld ms)", attempt, (long long)(now_ms() - t0));
         int rc = open_session(host, port, token);
         if (rc == 0)
             return NULL;
@@ -566,6 +577,8 @@ static void send_ping(void)
         char msg[64];
         int n = snprintf(msg, sizeof msg, "{\"type\":\"PING\",\"id\":\"k-%u\"}",
                          __atomic_add_fetch(&g.kseq, 1, __ATOMIC_RELAXED));
+        conn_log(&g.conn, "gửi PING (rảnh %lld ms)", (long long)(now_ms() - g.last_tx));
+        g.ping_sent = now_ms();
         if (conn_send(&g.conn, msg, (uint32_t)n) != 0)
             conn_shutdown(&g.conn);
         g.last_tx = now_ms();
@@ -614,6 +627,10 @@ static void handle_ctrl(const char *body)
         } else {
             fprintf(stderr, "set_session: token không hợp lệ\n");
         }
+    } else if (strcmp(cmd->valuestring, "log") == 0) {
+        cJSON *text = cJSON_GetObjectItemCaseSensitive(j, "text");
+        if (cJSON_IsString(text))
+            conn_log(&g.conn, "%s", text->valuestring);   /* dòng hoạt động do main soạn */
     } else if (strcmp(cmd->valuestring, "close") == 0) {
         pthread_mutex_lock(&g.mu);
         g.token[0] = '\0';                              /* đóng chủ động thì không nối lại */
@@ -656,7 +673,7 @@ int main(void)
     if (env && atoi(env) >= 500 && atoi(env) <= 60000)
         g.req_ping_ms = g.ping_ms = atoi(env);
 
-    framelog_set_sink(audit_sink);                      /* mọi dòng log cũng lên thẻ "Mạng" */
+    framelog_set_sink(audit_sink);                      /* mọi dòng log cũng gửi về main */
 
     pthread_t rx;
     if (pthread_create(&rx, NULL, rx_thread, NULL) != 0) {

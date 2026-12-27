@@ -4,6 +4,7 @@
  */
 #include "group.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "auth.h"
@@ -112,6 +113,9 @@ static void reply_members(net_conn_t *c, const msg_request_t *req, long long gid
     json_builder_t *d = jb_object(), *arr = jb_array();
     store_group_members_each(gid, chat_user_cb, arr);
     jb_put_arr(d, "members", arr);
+    if (!store_failed())
+        net_log(c, "xem thành viên nhóm group_id=%lld user=%s số người=%d", gid,
+                auth_conn_user(c)->username, jb_count(arr, NULL));
     msg_reply_ok(c, req, d);
 }
 
@@ -178,6 +182,19 @@ static void handle_kick(net_conn_t *c, const msg_request_t *req)
     notify_members(gid, "EVT_GROUP_LEFT", target);
 }
 
+struct owner_ctx {
+    long long gid;
+    char      name[STORE_USERNAME_MAX + 1];
+};
+
+static void owner_cb(const char *username, const char *display_name, void *ud)
+{
+    (void)display_name;
+    struct owner_ctx *o = ud;
+    if (store_group_role(o->gid, username) == GM_OWNER)
+        snprintf(o->name, sizeof o->name, "%s", username);
+}
+
 static void handle_leave(net_conn_t *c, const msg_request_t *req)
 {
     store_user_t *me = auth_conn_user(c);
@@ -186,6 +203,7 @@ static void handle_leave(net_conn_t *c, const msg_request_t *req)
         msg_reply_error(c, req, ERR_BAD_REQUEST, NULL);
         return;
     }
+    bool was_owner = store_group_role(gid, me->username) == GM_OWNER;
     store_status_t st = store_group_leave(gid, me->username);
     if (st == STORE_NOT_FOUND) {                  /* ở đây "không có" nghĩa là chưa vào nhóm */
         msg_reply_error(c, req, ERR_NOT_MEMBER, NULL);
@@ -194,6 +212,14 @@ static void handle_leave(net_conn_t *c, const msg_request_t *req)
     if (!chat_store_ok(c, req, st, NULL))
         return;
     net_log(c, "rời nhóm group_id=%lld user=%s", gid, me->username);
+    if (was_owner) {                  /* chuyển owner không có event: ghi log để kiểm chứng được */
+        struct owner_ctx o = { gid, "" };
+        store_group_members_each(gid, owner_cb, &o);
+        if (o.name[0])
+            net_log(c, "chuyển chủ nhóm group_id=%lld owner=%s", gid, o.name);
+        else
+            net_log(c, "xóa nhóm group_id=%lld (không còn thành viên)", gid);
+    }
     msg_reply_ok(c, req, NULL);
     notify_members(gid, "EVT_GROUP_LEFT", me->username);
 }
@@ -225,6 +251,9 @@ static void handle_list(net_conn_t *c, const msg_request_t *req)
     store_group_invites_each(me->username, group_cb, &ix);
     jb_put_arr(d, "groups", groups);
     jb_put_arr(d, "invites", invites);
+    if (!store_failed())
+        net_log(c, "xem danh sách nhóm user=%s nhóm=%d lời mời=%d", me->username,
+                jb_count(groups, NULL), jb_count(invites, NULL));
     msg_reply_ok(c, req, d);
 }
 
@@ -300,6 +329,9 @@ static void handle_history(net_conn_t *c, const msg_request_t *req)
     json_builder_t *d = jb_object(), *arr = jb_array();
     store_group_history(gid, CHAT_HISTORY_LIMIT, chat_history_cb, arr);
     jb_put_arr(d, "history", arr);
+    if (!store_failed())
+        net_log(c, "xem lịch sử nhóm group_id=%lld user=%s số tin=%d", gid,
+                auth_conn_user(c)->username, jb_count(arr, NULL));
     msg_reply_ok(c, req, d);
 }
 

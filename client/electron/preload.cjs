@@ -32,5 +32,4 @@ contextBridge.exposeInMainWorld('netchat', {
     }
   },
   onStatus: (cb) => subscribe('netchat:status', cb),
-  onAudit: (cb) => subscribe('netchat:audit', cb),
 })

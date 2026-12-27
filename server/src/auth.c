@@ -57,11 +57,9 @@ static void handle_register(net_conn_t *c, const msg_request_t *req)
         msg_reply_ok(c, req, NULL);
         break;
     case STORE_EXISTS:
-        net_log(c, "đăng ký thất bại: user=%s đã tồn tại", name);
         msg_reply_error(c, req, ERR_ALREADY_EXISTS, "Tên đăng nhập đã được dùng");
         break;
     default:
-        net_log(c, "đăng ký thất bại: lỗi lưu trữ user=%s", name);
         msg_reply_error(c, req, ERR_INTERNAL, NULL);
         break;
     }
@@ -80,6 +78,7 @@ static void start_session(net_conn_t *c, const msg_request_t *req, store_user_t 
 {
     net_conn_t *old = u->conn;
     u->conn = c;
+    u->logged_out = false;
     net_conn_set_data(c, u);
     if (old) {
         net_log(old, "bị đá: user=%s đăng nhập ở nơi khác", u->username);
@@ -115,12 +114,10 @@ static void handle_login(net_conn_t *c, const msg_request_t *req)
 
     store_user_t *u = store_user_find(name);
     if (!u) {
-        net_log(c, "đăng nhập thất bại: không có user=%s", name);
         msg_reply_error(c, req, ERR_USER_NOT_FOUND, NULL);
         return;
     }
     if (!store_user_check_password(u, password)) {
-        net_log(c, "đăng nhập thất bại: sai mật khẩu user=%s", name);
         msg_reply_error(c, req, ERR_WRONG_PASSWORD, NULL);
         return;
     }
@@ -153,7 +150,6 @@ static void handle_resume(net_conn_t *c, const msg_request_t *req)
     }
     store_user_t *u = is_token_hex(token) ? store_token_resume(token) : NULL;
     if (!u) {
-        net_log(c, "RESUME thất bại: token sai hoặc hết hạn");
         msg_reply_error(c, req, ERR_TOKEN_INVALID, NULL);
         return;
     }
@@ -166,6 +162,7 @@ static void handle_logout(net_conn_t *c, const msg_request_t *req)
 {
     store_user_t *u = auth_conn_user(c);        /* đã qua kiểm tra xác thực nên khác NULL */
     store_token_revoke(u);
+    u->logged_out = true;
     net_log(c, "đăng xuất user=%s", u->username);
     msg_reply_ok(c, req, NULL);
     net_close_after_flush(c);
@@ -183,7 +180,6 @@ static void handle_change_password(net_conn_t *c, const msg_request_t *req)
         return;
     }
     if (!store_user_check_password(u, old_pw)) {
-        net_log(c, "đổi mật khẩu thất bại: sai mật khẩu cũ user=%s", u->username);
         msg_reply_error(c, req, ERR_WRONG_PASSWORD, NULL);
         return;
     }
@@ -226,11 +222,21 @@ void auth_net_on_close(net_conn_t *c, void *ud)
     store_user_t *u = auth_conn_user(c);
     if (u && u->conn == c) {
         u->conn = NULL;
-        net_log(c, "ngắt kết nối user=%s, giữ phiên %ds", u->username,
-                STORE_RESUME_HOLD_S);
-        store_token_hold(u);
+        if (u->logged_out) {                    /* token đã hủy, không còn phiên để giữ */
+            net_log(c, "ngắt kết nối user=%s (đã đăng xuất)", u->username);
+        } else {
+            net_log(c, "ngắt kết nối user=%s, giữ phiên %ds", u->username,
+                    STORE_RESUME_HOLD_S);
+            store_token_hold(u);
+        }
         chat_on_disconnect(u);
     }
+}
+
+static const char *who(net_conn_t *c)
+{
+    store_user_t *u = auth_conn_user(c);
+    return u ? u->username : NULL;
 }
 
 void auth_init(void)
@@ -242,4 +248,5 @@ void auth_init(void)
     msg_register_handler(MSG_CHANGE_PASSWORD, handle_change_password);
     msg_register_handler(MSG_UPDATE_PROFILE, handle_update_profile);
     msg_set_auth_fn(is_authed);
+    msg_set_hooks(who, store_failed, store_clear_failed);
 }

@@ -161,28 +161,44 @@ static bool db_alive(void)
  */
 static bool g_in_tx;
 
+static bool g_failed;
+
+bool store_failed(void)
+{
+    return g_failed;
+}
+
+void store_clear_failed(void)
+{
+    g_failed = false;
+}
+
 /* Chạy 1 lệnh có tham số; trả result (caller PQclear) hoặc NULL nếu lỗi nặng. */
 static PGresult *run(const char *sql, int n, const char *const *params,
                      ExecStatusType expect)
 {
-    if (!g_db)
+    if (!g_db || (g_in_tx ? PQstatus(g_db) != CONNECTION_OK : !db_alive())) {
+        g_failed = true;
         return NULL;
-    if (g_in_tx ? PQstatus(g_db) != CONNECTION_OK : !db_alive())
-        return NULL;
+    }
     PGresult *res = PQexecParams(g_db, sql, n, NULL, params, NULL, NULL, 0);
     if (!g_in_tx && PQresultStatus(res) != expect && PQstatus(g_db) == CONNECTION_BAD) {
         /* Kết nối chết giữa chừng: nối lại rồi thử đúng một lần. Lệnh chỉ có thể đã chạy
          * rồi nếu kết nối đứt sau khi DB thực thi, trường hợp hiếm chấp nhận được. */
         PQclear(res);
-        if (!db_alive())
+        if (!db_alive()) {
+            g_failed = true;
             return NULL;
+        }
         res = PQexecParams(g_db, sql, n, NULL, params, NULL, NULL, 0);
     }
     if (PQresultStatus(res) != expect) {
         /* 23505 (trùng khóa) do caller tự xử lý nên không coi là lỗi ở đây. */
         const char *state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
-        if (!state || strcmp(state, "23505") != 0)
+        if (!state || strcmp(state, "23505") != 0) {
+            g_failed = true;
             net_log(NULL, "lỗi SQL: %s", db_error());
+        }
     }
     return res;                         /* trả cả khi lỗi để caller đọc SQLSTATE */
 }

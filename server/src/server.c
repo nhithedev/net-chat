@@ -4,11 +4,13 @@
  *
  * Dùng: netchat-server [port]     (mặc định 9000)
  * DB:   biến môi trường NETCHAT_DB = conninfo libpq (mặc định chat@127.0.0.1:5432); mất kết nối thì tự nối lại
- * Log:  biến môi trường NETCHAT_LOG = file log (mặc định server.log), xem protocol-v2.md mục 9
+ * Log:  biến môi trường NETCHAT_LOG = file log (mặc định server/server.log), xem protocol-v2.md mục 9
  */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "auth.h"
 #include "chat.h"
@@ -25,6 +27,24 @@ static void on_signal(int sig)
     (void)sig;
     if (g_server)
         net_server_stop(g_server);
+}
+
+/* server/server.log, tính từ vị trí file chạy (server/build/...) nên không phụ thuộc thư mục đang đứng. */
+static const char *default_log_path(void)
+{
+    static char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - sizeof "/server.log");
+    if (n <= 0)
+        return "server.log";
+    path[n] = '\0';
+    for (int up = 0; up < 2; up++) {        /* bỏ tên file, rồi bỏ build/ */
+        char *slash = strrchr(path, '/');
+        if (!slash)
+            return "server.log";
+        *slash = '\0';
+    }
+    strcat(path, "/server.log");
+    return path;
 }
 
 int main(int argc, char **argv)
@@ -44,7 +64,7 @@ int main(int argc, char **argv)
         dsn = "host=127.0.0.1 port=5432 dbname=chat user=chat password=chat connect_timeout=2";
     /* Log khung (và log hoạt động) ra file để đối chiếu với log của client. */
     const char *logfile = getenv("NETCHAT_LOG");
-    framelog_open(logfile && *logfile ? logfile : "server.log");
+    framelog_open(logfile && *logfile ? logfile : default_log_path());
 
     if (!store_init(dsn))
         return 1;
