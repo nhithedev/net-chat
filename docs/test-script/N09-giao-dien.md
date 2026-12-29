@@ -21,4 +21,4 @@
 
 ---
 
-Trước: [N8](N08-tin-nhan-offline.md)
+Trước: [N6](N06-roi-nhom.md)

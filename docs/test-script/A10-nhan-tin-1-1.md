@@ -19,4 +19,4 @@
 
 ---
 
-Trước: [A9](A09-danh-sach-ban-be.md) · Tiếp theo: [A11](A11-ghi-log.md)
+Trước: [A9](A09-danh-sach-ban-be.md) · Tiếp theo: [A11](A11-tin-nhan-ngoai-tuyen.md)

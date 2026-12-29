@@ -1,4 +1,4 @@
-# N2. Ngắt và khôi phục kết nối (2 điểm)
+# N2. Ngắt và khôi phục kết nối (1 điểm)
 
 **Phụ trách:** Phạm Yến Nhi. **Chuẩn bị:** mở terminal, dữ liệu test và các hàm `q`, `slog`, `t` theo [README](README.md#0-chuẩn-bị).
 

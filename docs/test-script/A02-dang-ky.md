@@ -1,4 +1,4 @@
-# A2. Đăng ký tài khoản (1 điểm)
+# A2. Đăng ký tài khoản (2 điểm)
 
 **Phụ trách:** Mai Trần Phương Anh. **Chuẩn bị:** mở terminal, dữ liệu test và các hàm `q`, `slog`, `t` theo [README](README.md#0-chuẩn-bị).
 

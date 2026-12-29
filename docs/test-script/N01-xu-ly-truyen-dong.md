@@ -19,4 +19,4 @@
 
 ---
 
-Trước: [A11](A11-ghi-log.md) · Tiếp theo: [N2](N02-ngat-khoi-phuc-ket-noi.md)
+Trước: [N10](N10-ghi-log.md) · Tiếp theo: [N2](N02-ngat-khoi-phuc-ket-noi.md)

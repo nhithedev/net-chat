@@ -3,7 +3,7 @@
 **Phụ trách:** Phạm Yến Nhi. **Chuẩn bị:** mở terminal, dữ liệu test và các hàm `q`, `slog`, `t` theo [README](README.md#0-chuẩn-bị).
 
 **Message:** `GROUP_KICK`, `EVT_GROUP_KICKED`, `EVT_GROUP_LEFT`. **Mã nguồn:** `group.c` `handle_kick`.
-**Điều kiện:** đã xong N7; nhóm có An (chủ nhóm), Bình, Chi.
+**Điều kiện:** đã xong N8; nhóm có An (chủ nhóm), Bình, Chi.
 
 | Mã | Thao tác | Kết quả mong đợi | KQ |
 |---|---|---|---|
@@ -19,4 +19,4 @@
 
 ---
 
-Trước: [N7](N07-nhan-tin-nhom.md) · Tiếp theo: [N6](N06-roi-nhom.md)
+Trước: [N8](N08-thanh-vien-lich-su-nhom.md) · Tiếp theo: [N6](N06-roi-nhom.md)

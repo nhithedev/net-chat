@@ -1,23 +1,23 @@
 # Testscript net-chat
 
-Kịch bản kiểm thử cho 19 chức năng trong bảng phân công (24 điểm). Mỗi ca ghi thao tác, kết quả mong đợi và chỗ để đánh dấu. Mỗi chức năng một file.
+Kịch bản kiểm thử cho 21 chức năng trong bảng phân công (26 điểm). Mỗi ca ghi thao tác, kết quả mong đợi và chỗ để đánh dấu. Mỗi chức năng một file.
 
-**Thứ tự chạy:** A1 → A11, rồi N1 → N4, **N7**, N5, N6, N8, N9. N7 chạy trước N5 và N6 vì cần nhóm còn đủ ba người. Muốn chạy riêng một file thì dựng đúng phần **Điều kiện** ở đầu file đó.
+**Thứ tự chạy:** A1 → A11, **N10**, N1 → N4, **N7**, **N8**, N5, N6, N9. N10 chạy ngay sau A11 vì nó đối chiếu log của các ca trước, mà N2 thì khởi động lại server. N7 và N8 chạy trước N5 và N6 vì cần nhóm còn đủ ba người. Muốn chạy riêng một file thì dựng đúng phần **Điều kiện** ở đầu file đó.
 
 | Mã | Chức năng | Điểm | Mã | Chức năng | Điểm |
 |---|---|---|---|---|---|
-| | **Mai Trần Phương Anh** | **12** | | **Phạm Yến Nhi** | **12** |
+| | **Mai Trần Phương Anh** | **14** | | **Phạm Yến Nhi** | **12** |
 | [A1](A01-vao-ra-socket.md) | Cơ chế vào/ra socket | 2 | [N1](N01-xu-ly-truyen-dong.md) | Xử lý truyền dòng | 1 |
-| [A2](A02-dang-ky.md) | Đăng ký tài khoản | 1 | [N2](N02-ngat-khoi-phuc-ket-noi.md) | Ngắt và khôi phục kết nối | 2 |
-| [A3](A03-dang-nhap.md) | Đăng nhập | 1 | [N3](N03-tao-nhom.md) | Tạo nhóm chat | 1 |
+| [A2](A02-dang-ky.md) | Đăng ký tài khoản | 2 | [N2](N02-ngat-khoi-phuc-ket-noi.md) | Ngắt và khôi phục kết nối | 1 |
+| [A3](A03-dang-nhap.md) | Đăng nhập | 2 | [N3](N03-tao-nhom.md) | Tạo nhóm chat | 1 |
 | [A4](A04-dang-xuat.md) | Đăng xuất | 1 | [N4](N04-them-nguoi-vao-nhom.md) | Thêm người vào nhóm | 1 |
 | [A5](A05-danh-sach-online.md) | Danh sách người dùng online | 1 | [N5](N05-xoa-nguoi-khoi-nhom.md) | Xóa người khỏi nhóm | 1 |
 | [A6](A06-moi-ket-ban.md) | Gửi lời mời kết bạn | 1 | [N6](N06-roi-nhom.md) | Rời nhóm chat | 1 |
 | [A7](A07-chap-nhan-tu-choi-ket-ban.md) | Chấp nhận/từ chối lời mời | 1 | [N7](N07-nhan-tin-nhom.md) | Gửi nhận tin trong nhóm | 1 |
-| [A8](A08-huy-ket-ban.md) | Hủy kết bạn | 1 | [N8](N08-tin-nhan-offline.md) | Tin nhắn offline | 1 |
+| [A8](A08-huy-ket-ban.md) | Hủy kết bạn | 1 | [N8](N08-thanh-vien-lich-su-nhom.md) | Danh sách thành viên và lịch sử tin nhóm | 1 |
 | [A9](A09-danh-sach-ban-be.md) | Danh sách bạn bè và trạng thái | 1 | [N9](N09-giao-dien.md) | Giao diện đồ họa | 3 |
-| [A10](A10-nhan-tin-1-1.md) | Nhắn tin giữa 2 người | 1 | | | |
-| [A11](A11-ghi-log.md) | Ghi log hoạt động | 1 | | | |
+| [A10](A10-nhan-tin-1-1.md) | Nhắn tin giữa 2 người | 1 | [N10](N10-ghi-log.md) | Ghi log hoạt động | 1 |
+| [A11](A11-tin-nhan-ngoai-tuyen.md) | Xử lý tin nhắn ngoại tuyến | 1 | | | |
 
 ## 0. Chuẩn bị
 
@@ -104,12 +104,12 @@ Người chạy: ........................ Ngày: ........................ Phiên
 | A4 | 5 | | | N4 | 7 | | |
 | A5 | 4 | | | N5 | 7 | | |
 | A6 | 8 | | | N6 | 5 | | |
-| A7 | 6 | | | N7 | 5 | | |
-| A8 | 5 | | | N8 | 8 | | |
+| A7 | 6 | | | N7 | 4 | | |
+| A8 | 5 | | | N8 | 5 | | |
 | A9 | 5 | | | N9 | 11 | | |
-| A10 | 7 | | | | | | |
-| A11 | 6 | | | | | | |
-| **Cộng** | **66** | | | **Cộng** | **70** | | |
+| A10 | 7 | | | N10 | 6 | | |
+| A11 | 8 | | | | | | |
+| **Cộng** | **68** | | | **Cộng** | **72** | | |
 
 Ca không đạt:
 

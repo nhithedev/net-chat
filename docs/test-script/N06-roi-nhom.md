@@ -15,4 +15,4 @@
 
 ---
 
-Trước: [N5](N05-xoa-nguoi-khoi-nhom.md) · Tiếp theo: [N8](N08-tin-nhan-offline.md)
+Trước: [N5](N05-xoa-nguoi-khoi-nhom.md) · Tiếp theo: [N9](N09-giao-dien.md)
